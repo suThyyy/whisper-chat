@@ -1,3 +1,5 @@
+import { verifyRecallControl, E2EEVerificationError } from '../security';
+
 const DEFAULT_STATUS_CODES = {
   400: 'BAD_REQUEST',
   401: 'UNAUTHORIZED',
@@ -280,6 +282,13 @@ export const createMessagesApi = ({ baseUrl, getAccessToken, fetchImpl, request 
       path: `/chats/${encodeSegment(chatId)}/messages/${encodeSegment(messageId)}`,
     });
 
+  /** GET one message and classify it (StoredMessage | RecalledMessage), see parseMessageResource. */
+  const fetchMessage = async ({ chatId, messageId } = {}) => {
+    const response = await getMessage({ chatId, messageId });
+
+    return parseMessageResource(response.data);
+  };
+
   const markRead = ({ chatId, seq } = {}) =>
     client.request({
       method: 'POST',
@@ -301,6 +310,7 @@ export const createMessagesApi = ({ baseUrl, getAccessToken, fetchImpl, request 
     });
 
   return {
+    fetchMessage,
     getMessage,
     hideLocalMessage,
     listMessages,
@@ -308,4 +318,104 @@ export const createMessagesApi = ({ baseUrl, getAccessToken, fetchImpl, request 
     recallMessage,
     sendMessage,
   };
+};
+
+/*
+ * GET /chats/{chatId}/messages/{messageId} (contracts v1.1.0) returns either a StoredMessage
+ * {seq, createdAt, envelope} or, for a recalled message, a RecalledMessage
+ * {seq, createdAt, recalledAt, recallControl}. The server's word that a message was recalled is
+ * not trusted: the signed recallControl must verify before the UI marks anything recalled.
+ */
+const SEQ_PATTERN = /^[1-9][0-9]*$/;
+const STORED_KEYS = ['createdAt', 'envelope', 'seq'];
+const RECALLED_KEYS = ['createdAt', 'recallControl', 'recalledAt', 'seq'];
+
+const hasExactKeys = (value, keys) => {
+  const actual = Object.keys(value).sort();
+
+  return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
+};
+
+const isTimestamp = (value) => Number.isSafeInteger(value) && value >= 0;
+
+const isPlainObject = (value) =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * Classify a message resource. Throws ApiError INVALID_RESPONSE for anything that is neither
+ * shape (the caller shows it as a message that could not be verified).
+ * @returns {{kind:'message', seq, createdAt, envelope} |
+ *           {kind:'recalled', seq, createdAt, recalledAt, recallControl}}
+ */
+export const parseMessageResource = (data) => {
+  if (isPlainObject(data) && SEQ_PATTERN.test(data.seq) && isTimestamp(data.createdAt)) {
+    if (hasExactKeys(data, STORED_KEYS) && isPlainObject(data.envelope)) {
+      return { createdAt: data.createdAt, envelope: data.envelope, kind: 'message', seq: data.seq };
+    }
+
+    if (
+      hasExactKeys(data, RECALLED_KEYS) &&
+      isTimestamp(data.recalledAt) &&
+      isPlainObject(data.recallControl)
+    ) {
+      return {
+        createdAt: data.createdAt,
+        kind: 'recalled',
+        recallControl: data.recallControl,
+        recalledAt: data.recalledAt,
+        seq: data.seq,
+      };
+    }
+  }
+
+  throw new ApiError({ code: 'INVALID_RESPONSE', message: 'Unexpected message resource' });
+};
+
+/**
+ * Verify a RecalledMessage before marking the message recalled.
+ * - signature: Ed25519 over the control with the TRUSTED key of (actorUid, actorDid,
+ *   actorKeyVersion), resolved by the caller from its pinned roster keys;
+ * - binding: control.chatId/messageId equal the message being recalled;
+ * - author: control.actorUid equals the verified sender of the original envelope.
+ * Any failure throws the generic E2EEVerificationError (never says which check failed).
+ * @param {object} recalled result of parseMessageResource with kind 'recalled'
+ * @param {{chatId:string, messageId:string, originalSenderUserId:string,
+ *          resolveActorKey:(ref:{userId,deviceId,keyVersion})=>string|null}} options
+ * @returns {object} the verified control
+ */
+export const verifyRecalledMessage = (recalled, options = {}) => {
+  const { chatId, messageId, originalSenderUserId, resolveActorKey } = options;
+
+  try {
+    if (!recalled || recalled.kind !== 'recalled' || !isPlainObject(recalled.recallControl)) {
+      throw new Error('shape');
+    }
+
+    const control = recalled.recallControl;
+
+    if (!originalSenderUserId || control.actorUid !== originalSenderUserId) {
+      throw new Error('actor');
+    }
+
+    const actorEd25519Public =
+      typeof resolveActorKey === 'function'
+        ? resolveActorKey({
+            deviceId: control.actorDid,
+            keyVersion: control.actorKeyVersion,
+            userId: control.actorUid,
+          })
+        : null;
+
+    if (typeof actorEd25519Public !== 'string') {
+      throw new Error('key');
+    }
+
+    return verifyRecallControl(control, {
+      actorEd25519Public,
+      expectedChatId: chatId,
+      expectedMessageId: messageId,
+    });
+  } catch (error) {
+    throw new E2EEVerificationError();
+  }
 };

@@ -1,16 +1,12 @@
 import PropTypes from 'prop-types';
-import uuid from 'react-native-uuid';
 import { Ionicons } from '@expo/vector-icons';
-import * as ImagePicker from 'expo-image-picker';
 import EmojiModal from 'react-native-emoji-modal';
+import { Send, GiftedChat, InputToolbar } from 'react-native-gifted-chat';
 import React, { useRef, useMemo, useState, useEffect, useCallback } from 'react';
-import { Send, Bubble, GiftedChat, InputToolbar } from 'react-native-gifted-chat';
-import { ref, getStorage, getDownloadURL, uploadBytesResumable } from 'firebase/storage';
 import {
   View,
   Text,
   Alert,
-  AppState,
   Keyboard,
   StyleSheet,
   BackHandler,
@@ -18,31 +14,28 @@ import {
   ActivityIndicator,
 } from 'react-native';
 
-import { auth } from '../config/firebase';
 import { colors } from '../config/constants';
-import MessageVideo from '../components/MessageVideo';
-import {
-  mergeMessages,
-  MESSAGE_STATUS,
-  normalizeMessage,
-} from '../utils/chat';
-import {
-  markChatAsRead,
-  getChatMetadata,
-  sendChatMessage,
-  loadPendingMessages,
-  flushPendingMessages,
-  removePendingMessage,
-  upsertPendingMessage,
-  subscribeToChatMessages,
-  clearDeliveredPendingMessages,
-} from '../services/chatMessageService';
+import { getL2ChatRuntime } from '../realtime/l2ChatRuntime';
+import ChatMessageBubble from '../components/ChatMessageBubble';
+import { ITEM_STATUS, toGiftedMessage } from '../services/chatTimeline';
+import { hasL2Session, subscribeL2Session } from '../services/l2Session';
 
-const RenderLoadingUpload = () => (
-  <View style={styles.loadingContainerUpload}>
-    <ActivityIndicator size="large" color={colors.teal} />
-  </View>
-);
+/*
+ * 1-1 / group chat over Lát 2: messages are encrypted with wc-e2ee-v1 before they leave the
+ * device (encrypted outbox) and only shown after signature + GCM verification. Plaintext is kept
+ * in memory only. File/image, recall, TTL, search and safety-number UI come in later tasks.
+ */
+
+const SEND_ERROR_TEXT = {
+  L2_SESSION_UNAVAILABLE: 'Phiên bảo mật chưa sẵn sàng. Hãy đăng nhập lại.',
+  NETWORK_ERROR: 'Không kết nối được máy chủ. Tin chưa được gửi.',
+  ROSTER_INVALID: 'Danh sách thiết bị của cuộc trò chuyện không hợp lệ. Tin chưa được gửi.',
+  ROSTER_REVISION_UNAVAILABLE: 'Máy chủ chưa cung cấp phiên bản danh sách thiết bị. Tin chưa được gửi.',
+  TRUST_CONFLICT: 'Khóa của một thiết bị đã thay đổi bất thường. Tin chưa được gửi.',
+};
+
+const sendErrorText = (error) =>
+  (error && SEND_ERROR_TEXT[error.code]) || 'Không gửi được tin nhắn. Vui lòng thử lại.';
 
 const RenderLoading = () => (
   <View style={styles.loadingContainer}>
@@ -50,61 +43,10 @@ const RenderLoading = () => (
   </View>
 );
 
-const RenderBubble = (props) => (
-  <Bubble
-    {...props}
-    wrapperStyle={{
-      right: { backgroundColor: colors.primary },
-      left: { backgroundColor: 'lightgrey' },
-    }}
-  />
-);
-
-const RenderAttach = (props) => (
-  <TouchableOpacity
-    {...props}
-    accessibilityHint="Attach a photo or video"
-    accessibilityLabel="Attach media"
-    accessibilityRole="button"
-    style={styles.addImageIcon}
-  >
-    <View>
-      <Ionicons name="attach-outline" size={32} color={colors.teal} />
-    </View>
-  </TouchableOpacity>
-);
-
-const RenderInputToolbar = (props, handleEmojiPanel) => (
-  <View
-    style={{
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingVertical: 4,
-      backgroundColor: 'white',
-    }}
-  >
-    <InputToolbar
-      {...props}
-      renderActions={() => RenderActions(handleEmojiPanel)}
-      containerStyle={styles.inputToolbar}
-    />
-    <Send
-      {...props}
-      accessibilityHint="Sends the current message"
-      accessibilityLabel="Send message"
-      accessibilityRole="button"
-    >
-      <View style={styles.sendIconContainer}>
-        <Ionicons name="send" size={24} color={colors.teal} />
-      </View>
-    </Send>
-  </View>
-);
-
 const RenderActions = (handleEmojiPanel) => (
   <TouchableOpacity
-    accessibilityHint="Open emoji picker"
-    accessibilityLabel="Open emojis"
+    accessibilityHint="Mở bảng emoji"
+    accessibilityLabel="Emoji"
     accessibilityRole="button"
     style={styles.emojiIcon}
     onPress={handleEmojiPanel}
@@ -115,179 +57,140 @@ const RenderActions = (handleEmojiPanel) => (
   </TouchableOpacity>
 );
 
-const buildOutgoingMessage = (message = {}) =>
-  normalizeMessage({
-    ...message,
-    _id: message._id ?? String(uuid.v4()),
-    createdAt: message.createdAt ?? new Date(),
-    status: message.status ?? MESSAGE_STATUS.SENDING,
-    user: {
-      _id: auth?.currentUser?.email,
-      uid: auth?.currentUser?.uid,
-      name: auth?.currentUser?.displayName,
-      avatar: 'https://i.pravatar.cc/300',
-      ...message.user,
-    },
-  });
+const RenderInputToolbar = (props, handleEmojiPanel) => (
+  <View style={styles.toolbarRow}>
+    <InputToolbar
+      {...props}
+      renderActions={() => RenderActions(handleEmojiPanel)}
+      containerStyle={styles.inputToolbar}
+    />
+    <Send
+      {...props}
+      accessibilityHint="Gửi tin nhắn đã mã hóa"
+      accessibilityLabel="Gửi"
+      accessibilityRole="button"
+    >
+      <View style={styles.sendIconContainer}>
+        <Ionicons name="send" size={24} color={colors.teal} />
+      </View>
+    </Send>
+  </View>
+);
 
 function Chat({ route }) {
-  const [serverMessages, setServerMessages] = useState([]);
-  const [pendingMessages, setPendingMessages] = useState([]);
+  const chatId = route.params.id;
+  const [sessionReady, setSessionReady] = useState(hasL2Session());
+  const [view, setView] = useState({ hasMore: true, items: [], loadingOlder: false });
+  const [myUserId, setMyUserId] = useState(null);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [modal, setModal] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
-  const lastReadMessageIdRef = useRef(null);
+  const handleRef = useRef(null);
 
-  const displayedMessages = useMemo(
-    () => mergeMessages(serverMessages, pendingMessages),
-    [pendingMessages, serverMessages]
-  );
-  const failedMessagesCount = pendingMessages.filter(
-    (message) => message.status === MESSAGE_STATUS.FAILED
-  ).length;
-  const sendingMessagesCount = pendingMessages.filter(
-    (message) => message.status === MESSAGE_STATUS.SENDING
-  ).length;
+  useEffect(() => subscribeL2Session(({ ready }) => setSessionReady(ready)), []);
 
-  const syncPendingMessages = useCallback(async () => {
-    const storedPendingMessages = await loadPendingMessages(route.params.id);
-    setPendingMessages(storedPendingMessages);
-  }, [route.params.id]);
+  useEffect(() => {
+    if (!sessionReady) {
+      setInitialLoading(false);
+      return undefined;
+    }
 
-  const markLatestMessageAsRead = useCallback(
-    async (messages) => {
-      const latestMessage = messages[0];
+    let active = true;
+    const runtime = getL2ChatRuntime();
 
-      if (
-        !latestMessage?._id ||
-        latestMessage.user?._id === auth?.currentUser?.email ||
-        lastReadMessageIdRef.current === latestMessage._id
-      ) {
-        return;
+    setInitialLoading(true);
+    runtime
+      .getMyUserId()
+      .then((id) => active && setMyUserId(id))
+      .catch(() => {});
+
+    const handle = runtime.openChat(chatId, (next) => {
+      if (active) {
+        setView(next);
       }
-
-      lastReadMessageIdRef.current = latestMessage._id;
-      await markChatAsRead({
-        chatId: route.params.id,
-        userId: auth?.currentUser?.uid,
-      });
-    },
-    [route.params.id]
-  );
-
-  const sendMessage = useCallback(
-    async (message, { showFailureAlert = true } = {}) => {
-      const optimisticMessage = buildOutgoingMessage(message);
-
-      setPendingMessages((previousMessages) =>
-        mergeMessages([], [
-          optimisticMessage,
-          ...previousMessages.filter((previousMessage) => previousMessage._id !== optimisticMessage._id),
-        ])
-      );
-      await upsertPendingMessage(route.params.id, optimisticMessage);
-
-      try {
-        await sendChatMessage({
-          chatId: route.params.id,
-          message: optimisticMessage,
-        });
-        await removePendingMessage(route.params.id, optimisticMessage._id);
-
-        setPendingMessages((previousMessages) =>
-          previousMessages.map((previousMessage) =>
-            previousMessage._id === optimisticMessage._id
-              ? { ...previousMessage, status: MESSAGE_STATUS.SENT }
-              : previousMessage
-          )
-        );
-      } catch (error) {
-        const failedMessage = {
-          ...optimisticMessage,
-          errorMessage: error.message,
-          status: MESSAGE_STATUS.FAILED,
-        };
-
-        setPendingMessages((previousMessages) =>
-          previousMessages.map((previousMessage) =>
-            previousMessage._id === optimisticMessage._id ? failedMessage : previousMessage
-          )
-        );
-        await upsertPendingMessage(route.params.id, failedMessage);
-
-        if (showFailureAlert) {
-          Alert.alert('Message not sent', 'The message is still in the chat. Retry it when you are back online.');
+    });
+    handleRef.current = handle;
+    handle.ready
+      .catch(() => {})
+      .finally(() => {
+        if (active) {
+          setInitialLoading(false);
         }
-      }
-    },
-    [route.params.id]
-  );
-
-  const retryMessage = useCallback(
-    async (message) => {
-      const sendingMessage = {
-        ...message,
-        status: MESSAGE_STATUS.SENDING,
-      };
-
-      setPendingMessages((previousMessages) =>
-        previousMessages.map((previousMessage) =>
-          previousMessage._id === sendingMessage._id ? sendingMessage : previousMessage
-        )
-      );
-      await upsertPendingMessage(route.params.id, sendingMessage);
-      await sendMessage(sendingMessage, { showFailureAlert: true });
-    },
-    [route.params.id, sendMessage]
-  );
-
-  useEffect(() => {
-    let unsubscribe = () => {};
-
-    const initializeChat = async () => {
-      try {
-        const chatData = await getChatMetadata(route.params.id);
-
-        if (!chatData) throw new Error('Chat does not exist or you no longer have access.');
-
-        await syncPendingMessages();
-
-        unsubscribe = subscribeToChatMessages(
-          route.params.id,
-          async (messages) => {
-            setServerMessages(messages);
-            setLoading(false);
-            await markLatestMessageAsRead(messages);
-          },
-          (error) => {
-            setLoading(false);
-            Alert.alert('Unable to load messages', error.message);
-          }
-        );
-
-        await flushPendingMessages({ chatId: route.params.id });
-      } catch (error) {
-        setLoading(false);
-        Alert.alert('Unable to open chat', error.message);
-      }
-    };
-
-    initializeChat();
-
-    return () => unsubscribe();
-  }, [markLatestMessageAsRead, route.params.id, syncPendingMessages]);
-
-  useEffect(() => {
-    const deliveredMessageIds = serverMessages.map((message) => message._id);
-
-    clearDeliveredPendingMessages(route.params.id, deliveredMessageIds)
-      .then((nextPendingMessages) => {
-        setPendingMessages(nextPendingMessages);
-      })
-      .catch((error) => {
-        console.log('Unable to reconcile pending messages', error);
       });
-  }, [route.params.id, serverMessages]);
+
+    return () => {
+      active = false;
+      handle.close();
+      handleRef.current = null;
+    };
+  }, [chatId, sessionReady]);
+
+  const messages = useMemo(
+    () => view.items.map((item) => toGiftedMessage(item, { myUserId })),
+    [myUserId, view.items]
+  );
+
+  const failedCount = view.items.filter((item) => item.status === ITEM_STATUS.FAILED).length;
+  const sendingCount = view.items.filter((item) => item.status === ITEM_STATUS.SENDING).length;
+
+  const sendText = useCallback(async (text) => {
+    const handle = handleRef.current;
+
+    if (!handle || !text || !text.trim()) {
+      return;
+    }
+
+    try {
+      await handle.sendText(text);
+    } catch (error) {
+      Alert.alert('Chưa gửi được', sendErrorText(error));
+    }
+  }, []);
+
+  const onSend = useCallback(
+    (outgoing = []) => {
+      outgoing.forEach((message) => sendText(message.text));
+    },
+    [sendText]
+  );
+
+  const onLoadEarlier = useCallback(() => {
+    const handle = handleRef.current;
+
+    if (handle && view.hasMore && !view.loadingOlder) {
+      handle.loadOlder().catch(() => {});
+    }
+  }, [view.hasMore, view.loadingOlder]);
+
+  const handleMessageLongPress = useCallback((_context, message) => {
+    const handle = handleRef.current;
+
+    if (!handle || message.status !== ITEM_STATUS.FAILED) {
+      return;
+    }
+
+    Alert.alert('Tin chưa gửi được', 'Gửi lại tin này?', [
+      {
+        onPress: () =>
+          handle.retry(message._id).catch((error) => {
+            Alert.alert('Chưa gửi được', sendErrorText(error));
+          }),
+        text: 'Gửi lại',
+      },
+      {
+        onPress: () => handle.discard(message._id).catch(() => {}),
+        style: 'destructive',
+        text: 'Xóa',
+      },
+      { style: 'cancel', text: 'Hủy' },
+    ]);
+  }, []);
+
+  const handleEmojiPanel = useCallback(() => {
+    setModal((previous) => {
+      Keyboard.dismiss();
+      return !previous;
+    });
+  }, []);
 
   useEffect(() => {
     const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -298,229 +201,88 @@ function Chat({ route }) {
       }
       return false;
     });
-
-    const keyboardDidShowListener = Keyboard.addListener('keyboardDidShow', () => {
+    const keyboardListener = Keyboard.addListener('keyboardDidShow', () => {
       if (modal) {
         setModal(false);
       }
     });
 
-    const appStateListener = AppState.addEventListener('change', (nextAppState) => {
-      if (nextAppState === 'active') {
-        flushPendingMessages({ chatId: route.params.id })
-          .then(syncPendingMessages)
-          .catch((error) => {
-            console.log('Unable to flush pending messages', error);
-          });
-      }
-    });
-
     return () => {
       backHandler.remove();
-      keyboardDidShowListener.remove();
-      appStateListener.remove();
+      keyboardListener.remove();
     };
-  }, [modal, route.params.id, syncPendingMessages]);
+  }, [modal]);
 
-  const uploadMediaAsync = useCallback(
-    async (asset) => {
-      setUploading(true);
-
-      try {
-        const blob = await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.onload = () => resolve(xhr.response);
-          xhr.onerror = () => reject(new TypeError('Network request failed'));
-          xhr.responseType = 'blob';
-          xhr.open('GET', asset.uri, true);
-          xhr.send(null);
-        });
-
-        const messageId = String(uuid.v4());
-        const fileExtension = asset.uri.split('.').pop()?.split('?')[0] || 'bin';
-        const fileRef = ref(getStorage(), `${messageId}.${fileExtension}`);
-        const uploadTask = uploadBytesResumable(fileRef, blob);
-
-        uploadTask.on(
-          'state_changed',
-          undefined,
-          (error) => {
-            setUploading(false);
-            Alert.alert('Upload failed', error.message);
-          },
-          async () => {
-            const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
-            setUploading(false);
-            await sendMessage({
-              _id: messageId,
-              createdAt: new Date(),
-              text: '',
-              image: asset.type === 'image' ? downloadUrl : undefined,
-              video: asset.type === 'video' ? downloadUrl : undefined,
-            });
-          }
-        );
-      } catch (error) {
-        setUploading(false);
-        Alert.alert('Upload failed', error.message);
-      }
-    },
-    [sendMessage]
-  );
-
-  const pickMedia = useCallback(async () => {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-
-    if (!permission.granted) {
-      Alert.alert('Permission required', 'Allow photo library access to attach media.');
-      return;
-    }
-
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.All,
-      allowsEditing: true,
-      quality: 1,
-    });
-
-    if (!result.canceled) {
-      await uploadMediaAsync(result.assets[0]);
-    }
-  }, [uploadMediaAsync]);
-
-  const captureMedia = useCallback(async () => {
-    const permission = await ImagePicker.requestCameraPermissionsAsync();
-
-    if (!permission.granted) {
-      Alert.alert('Permission required', 'Allow camera access to capture media.');
-      return;
-    }
-
-    const result = await ImagePicker.launchCameraAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.All,
-      allowsEditing: true,
-      quality: 1,
-    });
-
-    if (!result.canceled) {
-      await uploadMediaAsync(result.assets[0]);
-    }
-  }, [uploadMediaAsync]);
-
-  const handleAttachmentPress = useCallback(() => {
-    Alert.alert('Share media', 'Choose how to attach media to this chat.', [
-      { text: 'Take photo or video', onPress: captureMedia },
-      { text: 'Choose from library', onPress: pickMedia },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
-  }, [captureMedia, pickMedia]);
-
-  const handleEmojiPanel = useCallback(() => {
-    setModal((prevModal) => {
-      Keyboard.dismiss();
-      return !prevModal;
-    });
-  }, []);
-
-  const renderTicks = useCallback((currentMessage) => {
-    if (!currentMessage || currentMessage.user?._id !== auth?.currentUser?.email) {
-      return null;
-    }
-
-    switch (currentMessage.status) {
-      case MESSAGE_STATUS.SENDING:
-        return <Ionicons name="time-outline" size={14} color="white" />;
-      case MESSAGE_STATUS.FAILED:
-        return <Ionicons name="alert-circle-outline" size={14} color="#ffd0d0" />;
-      case MESSAGE_STATUS.READ:
-        return <Ionicons name="checkmark-done" size={14} color="#d5f6ff" />;
-      default:
-        return <Ionicons name="checkmark" size={14} color="white" />;
-    }
-  }, []);
-
-  const handleMessageLongPress = useCallback(
-    (_context, message) => {
-      if (message.status !== MESSAGE_STATUS.FAILED) {
-        return;
+  const renderTicks = useCallback(
+    (currentMessage) => {
+      if (!currentMessage || !myUserId || currentMessage.user?._id !== myUserId) {
+        return null;
       }
 
-      Alert.alert('Failed message', 'Retry sending this message?', [
-        {
-          text: 'Retry',
-          onPress: () => retryMessage(message),
-        },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            const nextPendingMessages = pendingMessages.filter(
-              (pendingMessage) => pendingMessage._id !== message._id
-            );
-
-            setPendingMessages(nextPendingMessages);
-            await removePendingMessage(route.params.id, message._id);
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]);
+      switch (currentMessage.status) {
+        case ITEM_STATUS.SENDING:
+          return <Ionicons name="time-outline" size={14} color="white" />;
+        case ITEM_STATUS.FAILED:
+          return <Ionicons name="alert-circle-outline" size={14} color="#ffd0d0" />;
+        default:
+          return <Ionicons name="checkmark" size={14} color="white" />;
+      }
     },
-    [pendingMessages, retryMessage, route.params.id]
+    [myUserId]
   );
+
+  const renderFooter = useCallback(() => {
+    if (failedCount > 0) {
+      return (
+        <Text style={styles.statusBanner}>
+          {failedCount} tin chưa gửi được. Nhấn giữ để gửi lại hoặc xóa.
+        </Text>
+      );
+    }
+
+    if (sendingCount > 0) {
+      return <Text style={styles.statusBanner}>Đang gửi {sendingCount} tin...</Text>;
+    }
+
+    return null;
+  }, [failedCount, sendingCount]);
+
+  if (!sessionReady) {
+    return (
+      <View style={styles.centered}>
+        <Ionicons name="lock-closed-outline" size={32} color={colors.teal} />
+        <Text style={styles.noticeText}>
+          Phiên bảo mật chưa sẵn sàng. Đăng nhập và đăng ký thiết bị để dùng chat mã hóa đầu-cuối.
+        </Text>
+      </View>
+    );
+  }
 
   return (
     <>
-      {uploading && RenderLoadingUpload()}
       <GiftedChat
-        messages={displayedMessages}
+        messages={messages}
+        onSend={onSend}
+        user={{ _id: myUserId || '__me__' }}
         showAvatarForEveryMessage={false}
         showUserAvatar={false}
-        onSend={(messagesToSend) => sendMessage(messagesToSend[0])}
-        imageStyle={{ height: 212, width: 212 }}
-        messagesContainerStyle={{ backgroundColor: '#fff' }}
-        textInputStyle={{ backgroundColor: '#fff', borderRadius: 20 }}
-        user={{
-          _id: auth?.currentUser?.email,
-          uid: auth?.currentUser?.uid,
-          name: auth?.currentUser?.displayName,
-          avatar: 'https://i.pravatar.cc/300',
-        }}
-        renderBubble={RenderBubble}
-        renderMessageVideo={MessageVideo}
-        renderSend={(props) => RenderAttach({ ...props, onPress: handleAttachmentPress })}
-        renderUsernameOnMessage
-        renderAvatarOnTop
+        renderBubble={(props) => <ChatMessageBubble {...props} />}
         renderInputToolbar={(props) => RenderInputToolbar(props, handleEmojiPanel)}
+        renderTicks={renderTicks}
+        renderChatFooter={renderFooter}
+        renderLoading={RenderLoading}
+        isLoadingEarlier={view.loadingOlder}
+        loadEarlier={view.hasMore && !initialLoading}
+        onLoadEarlier={onLoadEarlier}
+        infiniteScroll
+        onLongPress={handleMessageLongPress}
+        messagesContainerStyle={styles.messagesContainer}
+        textInputStyle={styles.textInput}
         minInputToolbarHeight={56}
         scrollToBottom
-        onPressActionButton={handleEmojiPanel}
         scrollToBottomStyle={styles.scrollToBottomStyle}
-        renderLoading={loading ? RenderLoading : undefined}
-        renderTicks={renderTicks}
-        renderChatFooter={() => {
-          if (uploading) {
-            return <Text style={styles.statusBanner}>Uploading media...</Text>;
-          }
-
-          if (failedMessagesCount > 0) {
-            return (
-              <Text style={styles.statusBanner}>
-                {failedMessagesCount} message{failedMessagesCount > 1 ? 's' : ''} failed. Long-press to retry or remove.
-              </Text>
-            );
-          }
-
-          if (sendingMessagesCount > 0) {
-            return (
-              <Text style={styles.statusBanner}>
-                Sending {sendingMessagesCount} message{sendingMessagesCount > 1 ? 's' : ''}...
-              </Text>
-            );
-          }
-
-          return null;
-        }}
-        onLongPress={handleMessageLongPress}
       />
+      {initialLoading && messages.length === 0 && <RenderLoading />}
 
       {modal && (
         <EmojiModal
@@ -531,13 +293,7 @@ function Chat({ route }) {
           columns={5}
           emojiSize={66}
           activeShortcutColor={colors.primary}
-          onEmojiSelected={(emoji) => {
-            sendMessage({
-              _id: String(uuid.v4()),
-              createdAt: new Date(),
-              text: emoji,
-            });
-          }}
+          onEmojiSelected={(emoji) => sendText(emoji)}
         />
       )}
     </>
@@ -545,13 +301,12 @@ function Chat({ route }) {
 }
 
 const styles = StyleSheet.create({
-  addImageIcon: {
+  centered: {
     alignItems: 'center',
-    borderRadius: 22,
-    bottom: 2,
-    height: 44,
+    backgroundColor: '#fff',
+    flex: 1,
     justifyContent: 'center',
-    width: 44,
+    padding: 24,
   },
   emojiBackgroundModal: {},
   emojiContainerModal: {
@@ -582,19 +337,21 @@ const styles = StyleSheet.create({
   },
   loadingContainer: {
     alignItems: 'center',
-    flex: 1,
-    justifyContent: 'center',
-  },
-  loadingContainerUpload: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
     bottom: 0,
     justifyContent: 'center',
     left: 0,
     position: 'absolute',
     right: 0,
     top: 0,
-    zIndex: 999,
+  },
+  messagesContainer: {
+    backgroundColor: '#fff',
+  },
+  noticeText: {
+    color: '#475569',
+    fontSize: 15,
+    marginTop: 12,
+    textAlign: 'center',
   },
   scrollToBottomStyle: {
     backgroundColor: colors.primary,
@@ -612,11 +369,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
   },
+  textInput: {
+    backgroundColor: '#fff',
+    borderRadius: 20,
+  },
+  toolbarRow: {
+    alignItems: 'center',
+    backgroundColor: 'white',
+    flexDirection: 'row',
+    paddingVertical: 4,
+  },
 });
 
 Chat.propTypes = {
   route: PropTypes.shape({
     params: PropTypes.shape({
+      chatName: PropTypes.string,
       id: PropTypes.string.isRequired,
     }).isRequired,
   }).isRequired,

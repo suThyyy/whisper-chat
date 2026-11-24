@@ -21,7 +21,9 @@ import {
   fromBase64Url,
   parseEnvelope,
   canonicalBytes,
+  encryptMessage,
   secureRandomBytes,
+  makeTextPlaintext,
   computeEnvelopeHash,
 } from '../security';
 
@@ -802,4 +804,96 @@ export const outboxRetryDelayMs = ({ attempts = 0, retryAfterSeconds = null } = 
   }
 
   return Math.min(60000, 1000 * 2 ** Math.min(attempts, 6));
+};
+
+/*
+ * Sender counter (wc-e2ee-v1 header.senderCounter) for this uid/device.
+ * The server keeps a per-device high-water mark and rejects any counter <= it, so the next value
+ * is max(stored + 1, now_ms * 1000): monotonic across restarts, and still above the high-water
+ * mark after a reinstall wiped the stored value. The new value is written BEFORE it is used; a
+ * crash only skips counters, which the protocol allows. Counters are not secret.
+ */
+export const SENDER_COUNTER_PREFIX = 'wc:counter:v1';
+
+export const createSenderCounter = ({
+  storage = AsyncStorage,
+  getDeviceContext,
+  now = () => Date.now(),
+} = {}) => {
+  if (typeof getDeviceContext !== 'function') {
+    throw new Error('createSenderCounter requires getDeviceContext');
+  }
+
+  let chain = Promise.resolve();
+
+  const allocate = async () => {
+    const context = await getDeviceContext();
+    const key = `${SENDER_COUNTER_PREFIX}:${encodeKeyPart(context.uid)}:${encodeKeyPart(
+      context.deviceId
+    )}`;
+    const raw = await storage.getItem(key);
+    const stored = typeof raw === 'string' && /^(0|[1-9][0-9]*)$/.test(raw) ? BigInt(raw) : -1n;
+    const floor = BigInt(Math.floor(now())) * 1000n;
+    const next = stored + 1n > floor ? stored + 1n : floor;
+
+    await storage.setItem(key, next.toString());
+
+    return next.toString();
+  };
+
+  const next = () => {
+    const result = chain.then(allocate, allocate);
+    chain = result.then(
+      () => undefined,
+      () => undefined
+    );
+
+    return result;
+  };
+
+  return { next };
+};
+
+/**
+ * Encrypt one text message for the chat roster. `roster` is the parsed roster from the chats
+ * adapter ({membershipVersion, deviceVersions, devices}); without deviceVersions the server
+ * cannot accept the envelope, so this refuses instead of guessing a revision.
+ */
+export const buildTextEnvelope = ({
+  identity,
+  roster,
+  chatId,
+  messageId,
+  senderCounter,
+  text,
+  clientSentAt,
+  expiresAt = null,
+}) => {
+  if (!roster || !Array.isArray(roster.deviceVersions) || roster.deviceVersions.length === 0) {
+    throw makeOutboxError(
+      'ROSTER_REVISION_UNAVAILABLE',
+      'Roster revision (deviceVersions) is not available for this chat'
+    );
+  }
+
+  return encryptMessage({
+    chatId,
+    clientSentAt,
+    expiresAt,
+    messageId,
+    plaintext: makeTextPlaintext(text),
+    roster: roster.devices,
+    rosterRevision: {
+      deviceVersions: roster.deviceVersions,
+      membershipVersion: roster.membershipVersion,
+    },
+    sender: {
+      deviceId: identity.deviceId,
+      keyVersion: identity.keyVersion,
+      keys: identity.keys,
+      userId: identity.userId,
+    },
+    senderCounter,
+    type: 'text',
+  });
 };
