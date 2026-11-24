@@ -7,7 +7,7 @@ jest.mock('../../src/config/firebase', () => ({ auth: { currentUser: null }, dat
 
 const helpers = require('../security/e2ee-helpers');
 const { createL2ChatRuntime } = require('../../src/realtime/l2ChatRuntime');
-const { parseRosterResponse } = require('../../src/services/l2Chats');
+const { parseRosterResponse, parseRosterRevision } = require('../../src/services/l2Chats');
 const {
   ITEM_STATUS,
   RECALLED_TEXT,
@@ -287,14 +287,38 @@ describe('E2EE chat runtime (Lát 2)', () => {
     watcher.handle.close();
   });
 
-  it('refuses to send when the roster has no deviceVersions (contract gap) instead of guessing', async () => {
+  it.each([
+    ['missing', null],
+    ['with an extra field', (rev) => ({ ...rev, extra: 1 })],
+    ['for another membership version', (rev) => ({ ...rev, membershipVersion: rev.membershipVersion + 1 })],
+    ['with unsorted deviceVersions', (rev) => ({ ...rev, deviceVersions: [...rev.deviceVersions].reverse() })],
+    ['with a renamed field (plan wording, not the envelope one)', (rev) => ({
+      membershipVersion: rev.membershipVersion,
+      userDeviceVersions: rev.deviceVersions.map(({ userId, version }) => ({ uid: userId, version })),
+    })],
+  ])('refuses to send when Roster.rosterRevision is %s', async (_label, mutate) => {
     const { a, gateway } = setup();
-    gateway.state.includeDeviceVersions = false;
+    const current = {
+      deviceVersions: gateway.state.deviceVersions,
+      membershipVersion: gateway.state.membershipRevision,
+    };
+    gateway.state.rosterRevisionOverride = mutate === null ? null : mutate(current);
 
     await expect(a.runtime.sendText(CHAT_ID, SECRET)).rejects.toMatchObject({
       code: 'ROSTER_REVISION_UNAVAILABLE',
     });
     expect(gateway.state.messages).toHaveLength(0);
+  });
+
+  it('copies Roster.rosterRevision verbatim into the signed envelope header', async () => {
+    const { a, gateway } = setup();
+    const messageId = await a.runtime.sendText(CHAT_ID, SECRET);
+    await a.runtime.flushOutbox();
+
+    expect(gateway.findMessage(messageId).envelope.header.rosterRevision).toEqual({
+      deviceVersions: gateway.state.deviceVersions,
+      membershipVersion: gateway.state.membershipRevision,
+    });
   });
 
   it('refuses a roster whose pinned device key changed (TRUST_CONFLICT)', async () => {
@@ -386,19 +410,46 @@ describe('roster adapter and sender counter', () => {
     const devices = group.roster;
     const body = {
       chatId: CHAT_ID,
-      deviceVersions: [],
       devices,
       membershipRevision: 1,
       rosterHash: sec.computeRosterHash(devices),
+      rosterRevision: group.rosterRevision,
     };
 
     expect(parseRosterResponse(body, CHAT_ID).devices).toHaveLength(2);
+    expect(parseRosterResponse(body, CHAT_ID).rosterRevision).toEqual(group.rosterRevision);
     expect(() => parseRosterResponse({ ...body, rosterHash: 'A'.repeat(43) }, CHAT_ID)).toThrow(
       expect.objectContaining({ code: 'ROSTER_INVALID' })
     );
     expect(() => parseRosterResponse(body, helpers.uuid('30000000', 2))).toThrow(
       expect.objectContaining({ code: 'ROSTER_INVALID' })
     );
+  });
+
+  it('parses the contract fixture contracts/fixtures/roster.valid.json', () => {
+    const fixture = require('../../contracts/fixtures/roster.valid.json');
+    const parsed = parseRosterResponse(fixture, fixture.chatId);
+
+    expect(parsed.rosterRevision).toEqual(fixture.rosterRevision);
+    expect(parsed.devices[0]).not.toHaveProperty('bundleSignature');
+
+    const missing = require('../../contracts/fixtures/roster.invalid-missing-revision.json');
+    expect(parseRosterResponse(missing, missing.chatId).rosterRevision).toBeNull();
+  });
+
+  it('drops a rosterRevision that leaves out a member owning a roster device', () => {
+    const group = helpers.makeGroup(2, 1);
+    const revision = {
+      ...group.rosterRevision,
+      deviceVersions: group.rosterRevision.deviceVersions.slice(0, 1),
+    };
+
+    expect(
+      parseRosterRevision(revision, { devices: group.roster, membershipRevision: 1 })
+    ).toBeNull();
+    expect(
+      parseRosterRevision(group.rosterRevision, { devices: group.roster, membershipRevision: 1 })
+    ).toEqual(group.rosterRevision);
   });
 
   it('allocates strictly increasing counters that survive a restart', async () => {

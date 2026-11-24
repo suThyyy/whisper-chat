@@ -12,6 +12,8 @@
     "message-text-group.valid.json": { "schema": "e2ee#/$defs/envelope", "schemaValid": true },
     "message-wrap.invalid-key-length.json": { "schema": "e2ee#/$defs/envelope", "schemaValid": false },
     "recall.valid.json": { "schema": "e2ee#/$defs/recallControl", "schemaValid": true },
-    "recall.invalid-extra-field.json": { "schema": "e2ee#/$defs/recallControl", "schemaValid": false }
+    "recall.invalid-extra-field.json": { "schema": "e2ee#/$defs/recallControl", "schemaValid": false },
+    "roster.valid.json": { "schema": "openapi#/components/schemas/Roster", "schemaValid": true },
+    "roster.invalid-missing-revision.json": { "schema": "openapi#/components/schemas/Roster", "schemaValid": false, "why": "v1.2.0: rosterRevision is required so the client can build header.rosterRevision" }
   }
 }

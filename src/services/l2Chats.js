@@ -5,15 +5,14 @@
  *
  * Adapter interface:
  *   listChats({cursor}) -> {items: Chat[], nextCursor: string|null}        (ChatPage)
- *   getRoster(chatId)   -> {chatId, membershipVersion, deviceVersions|null, rosterHash, devices}
+ *   getRoster(chatId)   -> {chatId, membershipVersion, rosterRevision|null, rosterHash, devices}
  *
  * `devices` are reduced to the public roster entry {userId, deviceId, keyVersion, x25519Public,
  * ed25519Public} and the server's rosterHash must equal the hash recomputed locally.
- *
- * Contract gap (reported, not invented here): the frozen Roster schema has no per-user
- * `deviceVersions`, but the server checks `rosterRevision.deviceVersions` on send. The adapter
- * passes `deviceVersions` through when the response carries it and otherwise returns null; the
- * sender then refuses to encrypt (ROSTER_REVISION_UNAVAILABLE) instead of guessing.
+ * `rosterRevision` (contracts v1.2.0, Roster.rosterRevision) is the exact value the sender puts in
+ * envelope header.rosterRevision. If it is missing or malformed it is returned as null: the
+ * receive path can still pin keys, but the sender refuses to encrypt
+ * (ROSTER_REVISION_UNAVAILABLE) instead of guessing a revision.
  */
 import { normalizeRoster, computeRosterHash } from '../security';
 
@@ -26,26 +25,61 @@ const makeError = (code, message) => {
   return error;
 };
 
-const parseDeviceVersions = (value) => {
-  if (!Array.isArray(value) || value.length === 0) {
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_DEVICE_VERSIONS = 10; // e2ee-envelope.schema.json $defs/rosterRevision
+
+const hasExactKeys = (value, keys) =>
+  Boolean(value) &&
+  typeof value === 'object' &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === keys.length &&
+  keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
+
+const isPositiveInt = (value) => Number.isSafeInteger(value) && value >= 1;
+
+/**
+ * Roster.rosterRevision -> copy, or null when it does not have exactly the envelope shape
+ * {membershipVersion, deviceVersions:[{userId, version}]} (sorted by userId, unique), does not
+ * match the chat's membershipRevision, or misses a member that owns a roster device.
+ */
+export const parseRosterRevision = (value, { membershipRevision, devices }) => {
+  if (
+    !hasExactKeys(value, ['deviceVersions', 'membershipVersion']) ||
+    !isPositiveInt(value.membershipVersion) ||
+    value.membershipVersion !== membershipRevision ||
+    !Array.isArray(value.deviceVersions) ||
+    value.deviceVersions.length < 1 ||
+    value.deviceVersions.length > MAX_DEVICE_VERSIONS
+  ) {
     return null;
   }
 
-  const ok = value.every(
-    (entry) =>
-      entry &&
-      typeof entry.userId === 'string' &&
-      Number.isSafeInteger(entry.version) &&
-      entry.version >= 1
-  );
+  const entries = value.deviceVersions;
 
-  if (!ok) {
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+
+    if (
+      !hasExactKeys(entry, ['userId', 'version']) ||
+      typeof entry.userId !== 'string' ||
+      !UUID_PATTERN.test(entry.userId) ||
+      !isPositiveInt(entry.version) ||
+      (index > 0 && !(entries[index - 1].userId < entry.userId))
+    ) {
+      return null;
+    }
+  }
+
+  const members = new Set(entries.map((entry) => entry.userId));
+
+  if (!devices.every((device) => members.has(device.userId))) {
     return null;
   }
 
-  return value
-    .map((entry) => ({ userId: entry.userId, version: entry.version }))
-    .sort((left, right) => (left.userId < right.userId ? -1 : 1));
+  return {
+    deviceVersions: entries.map((entry) => ({ userId: entry.userId, version: entry.version })),
+    membershipVersion: value.membershipVersion,
+  };
 };
 
 /** Validate a Roster response; throws ROSTER_INVALID on any inconsistency. */
@@ -85,10 +119,13 @@ export const parseRosterResponse = (data, chatId) => {
 
   return {
     chatId,
-    deviceVersions: parseDeviceVersions(data.deviceVersions),
     devices,
     membershipVersion: data.membershipRevision,
     rosterHash,
+    rosterRevision: parseRosterRevision(data.rosterRevision, {
+      devices,
+      membershipRevision: data.membershipRevision,
+    }),
   };
 };
 

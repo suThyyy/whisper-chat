@@ -856,8 +856,9 @@ export const createSenderCounter = ({
 
 /**
  * Encrypt one text message for the chat roster. `roster` is the parsed roster from the chats
- * adapter ({membershipVersion, deviceVersions, devices}); without deviceVersions the server
- * cannot accept the envelope, so this refuses instead of guessing a revision.
+ * adapter ({rosterRevision, devices}); rosterRevision (contracts v1.2.0 Roster.rosterRevision)
+ * is copied as-is into header.rosterRevision. Without it the server cannot accept the envelope,
+ * so this refuses instead of guessing a revision.
  */
 export const buildTextEnvelope = ({
   identity,
@@ -869,10 +870,10 @@ export const buildTextEnvelope = ({
   clientSentAt,
   expiresAt = null,
 }) => {
-  if (!roster || !Array.isArray(roster.deviceVersions) || roster.deviceVersions.length === 0) {
+  if (!roster || !roster.rosterRevision) {
     throw makeOutboxError(
       'ROSTER_REVISION_UNAVAILABLE',
-      'Roster revision (deviceVersions) is not available for this chat'
+      'Roster revision is not available for this chat'
     );
   }
 
@@ -883,10 +884,7 @@ export const buildTextEnvelope = ({
     messageId,
     plaintext: makeTextPlaintext(text),
     roster: roster.devices,
-    rosterRevision: {
-      deviceVersions: roster.deviceVersions,
-      membershipVersion: roster.membershipVersion,
-    },
+    rosterRevision: roster.rosterRevision,
     sender: {
       deviceId: identity.deviceId,
       keyVersion: identity.keyVersion,

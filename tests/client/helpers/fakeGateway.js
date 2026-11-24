@@ -20,7 +20,7 @@ const createFakeGateway = ({ chatId, devices, chat }) => {
   const users = [...new Set(devices.map((device) => device.userId))].sort();
   const state = {
     deviceVersions: users.map((userId) => ({ userId, version: 1 })),
-    includeDeviceVersions: true,
+    rosterRevisionOverride: undefined, // set to replace (or delete with null) Roster.rosterRevision
     membershipRevision: 1,
     messages: [], // {seq, createdAt, envelope, recallControl?, recalledAt?}
     beforeSend: null,
@@ -36,10 +36,17 @@ const createFakeGateway = ({ chatId, devices, chat }) => {
       devices: state.rosterDevices,
       membershipRevision: state.membershipRevision,
       rosterHash: sec.computeRosterHash(state.rosterDevices.map(({ bundleSignature, ...rest }) => rest)),
+      // contracts v1.2.0: the exact value for envelope header.rosterRevision
+      rosterRevision: {
+        deviceVersions: state.deviceVersions,
+        membershipVersion: state.membershipRevision,
+      },
     };
 
-    if (state.includeDeviceVersions) {
-      body.deviceVersions = state.deviceVersions;
+    if (state.rosterRevisionOverride === null) {
+      delete body.rosterRevision;
+    } else if (state.rosterRevisionOverride !== undefined) {
+      body.rosterRevision = state.rosterRevisionOverride;
     }
 
     return body;

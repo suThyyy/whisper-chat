@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: WhisperChat Secure Gateway API
-  version: 1.1.0
+  version: 1.2.0
   description: Frozen P0 contract. Ciphertext only; unknown request fields are rejected.
 servers:
   - url: https://whisperchat.lan:8443/v1
@@ -834,16 +834,28 @@ components:
       required: [items]
       properties: {items: {type: array, items: {$ref: '#/components/schemas/Chat'}}, nextCursor: {type: [string, 'null']}}
     RosterDevice:
-      allOf:
-        - {$ref: '#/components/schemas/DeviceBundle'}
-        - {type: object, required: [userId], properties: {userId: {$ref: '#/components/schemas/Uuid'}}}
+      description: DeviceBundle fields plus userId (v1.2.0 spells them out; the 1.x allOf with the closed DeviceBundle rejected every userId).
+      type: object
+      additionalProperties: false
+      required: [userId, deviceId, keyVersion, x25519Public, ed25519Public, bundleSignature]
+      properties:
+        userId: {$ref: '#/components/schemas/Uuid'}
+        deviceId: {$ref: '#/components/schemas/Uuid'}
+        keyVersion: {type: integer, minimum: 1}
+        x25519Public: {$ref: '#/components/schemas/Base64Url'}
+        ed25519Public: {$ref: '#/components/schemas/Base64Url'}
+        bundleSignature: {$ref: '#/components/schemas/Base64Url'}
+        displayName: {type: string, minLength: 1, maxLength: 100}
     Roster:
       type: object
       additionalProperties: false
-      required: [chatId, membershipRevision, rosterHash, devices]
+      required: [chatId, membershipRevision, rosterRevision, rosterHash, devices]
       properties:
         chatId: {$ref: '#/components/schemas/Uuid'}
         membershipRevision: {type: integer, minimum: 1}
+        rosterRevision:
+          description: Exact value the sender copies into envelope header.rosterRevision (v1.2.0). membershipVersion equals membershipRevision; deviceVersions holds one entry per active member, sorted by userId, version = that user's device-roster version.
+          $ref: './e2ee-envelope.schema.json#/$defs/rosterRevision'
         rosterHash: {$ref: '#/components/schemas/Base64Url'}
         devices: {type: array, maxItems: 30, items: {$ref: '#/components/schemas/RosterDevice'}}
     MessageReceipt:

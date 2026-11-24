@@ -1,0 +1,36 @@
+{
+  "chatId": "30000000-0000-4000-8000-000000000001",
+  "membershipRevision": 3,
+  "rosterRevision": {
+    "membershipVersion": 3,
+    "deviceVersions": [
+      {
+        "userId": "10000001-0000-4000-8000-000000000001",
+        "version": 1
+      },
+      {
+        "userId": "10000002-0000-4000-8000-000000000002",
+        "version": 1
+      }
+    ]
+  },
+  "rosterHash": "vDxe2jO1YnAsGFDiYl8v_XiPv4NtwsRYeTvVBAH5qXc",
+  "devices": [
+    {
+      "userId": "10000001-0000-4000-8000-000000000001",
+      "deviceId": "20000001-0000-4000-8000-000000000001",
+      "keyVersion": 1,
+      "x25519Public": "FVbrSJ6SskGrxfy8x-3nwD4spklqBLuqIveI34AmAW8",
+      "ed25519Public": "kazI8bkY82N61Qi_Qtmsm-lqfjWQwIQrlON5m6dEYg0",
+      "bundleSignature": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw"
+    },
+    {
+      "userId": "10000002-0000-4000-8000-000000000002",
+      "deviceId": "20000002-0000-4000-8000-000000000002",
+      "keyVersion": 1,
+      "x25519Public": "UlJWlA8UD-W_I4PcGBoA5exY8R0HQONnaapLbSRckRQ",
+      "ed25519Public": "wpM6urlWmnyxCc5IVcy1YLDj-0QnRXOx1GAVQRxePuw",
+      "bundleSignature": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw"
+    }
+  ]
+}

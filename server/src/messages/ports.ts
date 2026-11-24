@@ -41,8 +41,37 @@ export interface DeviceKeyDirectory {
 export interface ChatDirectory {
   /** Chat exists, is not dissolved and the user is an active member. */
   isActiveMember(chatId: string, userId: string): Promise<boolean>;
-  /** Current roster snapshot (active members, approved devices), or null for an unknown chat. */
+  /**
+   * Current roster snapshot (active members, approved devices), or null for an unknown chat.
+   * GET /chats/{chatId}/roster must answer from the same snapshot (see RosterResponse), so the
+   * rosterRevision a client copies into its envelope is the one checkExactRoster compares.
+   */
   getRoster(chatId: string): Promise<CurrentRoster | null>;
+}
+
+/** One public device of the Roster response (contracts/openapi.yaml RosterDevice, v1.2.0). */
+export interface RosterResponseDevice {
+  userId: string;
+  deviceId: string;
+  keyVersion: number;
+  x25519Public: string;
+  ed25519Public: string;
+  bundleSignature: string;
+  displayName?: string;
+}
+
+/**
+ * Response body of GET /chats/{chatId}/roster (contracts/openapi.yaml Roster, v1.2.0). Built from
+ * CurrentRoster: membershipRevision = rosterRevision.membershipVersion = membershipVersion,
+ * rosterRevision.deviceVersions = deviceVersions sorted by userId, rosterHash over `devices`
+ * reduced to the public roster entry. The route itself belongs to the chats module.
+ */
+export interface RosterResponse {
+  chatId: string;
+  membershipRevision: number;
+  rosterRevision: RosterRevision;
+  rosterHash: string;
+  devices: RosterResponseDevice[];
 }
 
 /** Re-read of the roster revision inside the commit transaction (in-memory store only). */

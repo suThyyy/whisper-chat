@@ -172,7 +172,7 @@ export class MessageService {
     return { items, nextCursor: rows.length > limit && last ? encodeHistoryCursor(last) : null };
   }
 
-  /** The envelope, or for a recalled message the signed recall control (contract v1.1.0). */
+  /** The envelope, or for a recalled message the signed recall control (contract v1.1.0+). */
   async get(auth: AuthContext, chatId: string, messageId: string): Promise<StoredMessage | RecalledMessage> {
     if (!isUuid(chatId) || !isUuid(messageId)) throw notFound();
     if (!(await this.deps.chats.isActiveMember(chatId, auth.userId))) throw notFound();
