@@ -6,7 +6,7 @@
  *   - node:   node:crypto (OpenSSL) — luôn chạy, chứng minh bản thân file vector đúng.
  *   - noble:  @noble/curves, @noble/hashes, @noble/ciphers — thư viện protocol sẽ dùng
  *             (plan §5). Tự skip nếu chưa cài (dependency đã xin lead).
- *   - product: src/security/* của Codex (T-12) — thêm adapter khi API chốt.
+ *   - product: src/security/primitives.js (wrappers sản phẩm wc-e2ee-v1).
  * Negative cases (negative-cases.json) phải bị reject ở mọi provider.
  */
 const crypto = require('crypto');
@@ -288,5 +288,24 @@ if (noble) {
   });
 }
 
-// TODO(T-12/T-15): thêm provider 'product' gọi src/security/* của Codex khi API chốt,
-// và golden envelope wc-e2ee-v1 (AAD, wrap info với NUL byte) chạy trên cả Node và Hermes.
+// Product wrappers (src/security/primitives.js). hkdfExtract không phải API sản phẩm nên dùng
+// noble trực tiếp; phần expand/okm đi qua wrapper sản phẩm.
+const productProvider = () => {
+  const prim = require('../../src/security/primitives');
+  const { extract } = require('@noble/hashes/hkdf.js');
+  const { sha256 } = require('@noble/hashes/sha2.js');
+  const u8 = (b) => Uint8Array.from(b);
+  return {
+    x25519: (scalar, u) => prim.x25519SharedSecret(u8(scalar), u8(u)),
+    ed25519PublicKey: (seed) => prim.ed25519PublicKey(u8(seed)),
+    ed25519Sign: (msg, seed) => prim.ed25519Sign(u8(msg), u8(seed)),
+    ed25519Verify: (sig, msg, pk) => prim.ed25519Verify(u8(sig), u8(msg), u8(pk)),
+    hkdfSha256: (ikm, salt, info, len) => prim.hkdfSha256(u8(ikm), u8(salt), u8(info), len),
+    hkdfExtract: (ikm, salt) => extract(sha256, u8(ikm), u8(salt)),
+    sha256: (msg) => prim.sha256Bytes(u8(msg)),
+    gcmEncrypt: (key, iv, pt, aad) => prim.gcmSeal(u8(key), u8(iv), u8(pt), u8(aad)),
+    gcmDecrypt: (key, iv, ct, tag, aad) => prim.gcmOpen(u8(key), u8(iv), u8(ct), u8(tag), u8(aad)),
+  };
+};
+
+runSuite('product src/security', productProvider());
