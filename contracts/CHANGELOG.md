@@ -1,5 +1,14 @@
 # Contract changelog
 
+## 1.1.0 — 2026-11-24
+
+Thay đổi tương thích ngược (minor), lead/owner duyệt ngày 24/11/2026.
+
+- `GET /chats/{chatId}/messages/{messageId}`: response 200 là `oneOf` `StoredMessage` | `RecalledMessage` (mới). Tin đã thu hồi trả lệnh thu hồi đã ký `recallControl` (schema `recallControl` sẵn có) cùng `seq/createdAt/recalledAt`, không trả envelope. Lý do: máy nhận cần lệnh đã ký để verify chữ ký người gửi trước khi đánh dấu thu hồi (plan mục 5); bản 1.0.0 không có cách nào lấy lệnh này. Điều kiện truy cập không đổi (thành viên hiện tại, device trong audience, chưa ẩn, chưa hết hạn).
+- Thêm `POST /chats/{chatId}/clear` (`clearChatForMe`) → 200 `ClearReceipt {clearedThroughSeq}`. Lý do: Amendment A1 (xóa toàn bộ cuộc trò chuyện phía mình) chưa có trong 1.0.0. Server ẩn mọi tin có seq ≤ seq hiện tại cho riêng user gọi.
+- DB (migration `20261124000100_attachment_reserved_message_recall_control`): `Attachment.reservedMessageId` (UUID, không FK, có index) giữ messageId gắn lúc reserve upload; `Message.recallControl` (JSONB) lưu lệnh thu hồi đã verify.
+- Không đổi field nào khác; `e2ee-envelope.schema.json` giữ nguyên.
+
 ## 1.0.0 — frozen-approved — 2026-11-16
 
 - Đóng băng 53 REST operations trên 48 paths, error envelope và rate-limit metadata.

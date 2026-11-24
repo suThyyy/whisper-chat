@@ -257,6 +257,7 @@ model Message {
   expiresAt        DateTime?
   recalledAt       DateTime?
   recalledByControlId String? @unique @db.Uuid
+  recallControl    Json?
   chat             Chat     @relation(fields: [chatId], references: [id], onDelete: Cascade)
   sender           User     @relation("SentMessages", fields: [senderUserId], references: [id], onDelete: Restrict)
   sendingDevice    Device   @relation("SendingDevice", fields: [senderDeviceId], references: [id], onDelete: Restrict)
@@ -316,6 +317,7 @@ model Attachment {
   uploadId         String          @unique @default(uuid()) @db.Uuid
   chatId           String          @db.Uuid
   messageId        String?         @db.Uuid
+  reservedMessageId String?        @db.Uuid
   ownerUserId      String          @db.Uuid
   ownerDeviceId    String          @db.Uuid
   objectKey        String          @unique @db.VarChar(128)
@@ -330,6 +332,7 @@ model Attachment {
   message          Message?        @relation(fields: [messageId], references: [id], onDelete: SetNull)
   @@index([state, expiresAt])
   @@index([ownerUserId, createdAt])
+  @@index([reservedMessageId])
 }
 
 model InboxEvent {

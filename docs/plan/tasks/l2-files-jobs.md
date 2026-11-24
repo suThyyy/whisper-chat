@@ -1,0 +1,16 @@
+# l2-files-jobs — server files/ + jobs/ (recall, expiry, orphan cleanup) (claude)
+Mục tiêu: theo 02-final-plan.md mục 4 (attachments, file volume), mục 5 "File và control messages", mục 6 (POST /chats/:id/uploads, PUT /uploads/:id, GET /attachments/:id, DELETE /chats/:id/messages/:mid/local, POST /chats/:id/messages/:mid/recall, POST /chats/:id/clear theo Amendment A1) và contracts/ (đóng băng).
+Việc: (1) server/src/files/: reserve upload gắn actor/chat/messageId, PUT raw binary một lần (kiểm magic WCFILE1, kích thước ≤ cap+overhead, quota, hash ciphertext), lưu objects/<random-id>.bin với tmp + atomic rename, không dùng filename user, không route static; GET kiểm session/membership/audience/recall/expiry theo đồng hồ server, 404 cho ID lạ. (2) server/src/jobs/: expiry job mỗi 30s + catch-up khi khởi động (xóa ciphertext vật lý), dọn orphan upload reserved/uploaded >1 giờ. (3) Recall: verify chữ ký control với prefix "whisperchat/control/v1"+0x00 (khớp src/security/control.js — đọc src/security/API.md), chỉ người gửi gốc, ≤10 phút theo createdAt server, idempotent controlId, phát inbox event. Delete-for-me (hide) và clear chat (cursor ẩn ≤ seq hiện tại). Server phải deny nội dung hết hạn ngay cả khi job dừng.
+Ranh giới: đặt route recall/hide/clear trong file MỚI (vd server/src/messages/control-routes.ts hoặc server/src/jobs/…) và truy cập DB qua store riêng của bạn; KHÔNG sửa các file hiện có trong server/src/messages/ (worker khác đang sửa store) — nếu bắt buộc phải sửa thì `ask`. Dùng lại crypto-verification qua import. app.ts: chỉ thêm 1 dòng register nếu cần.
+Phụ thuộc: auth/devices/chats của Hải/Quân → dùng các port interface đã có trong server/src/messages (AccessTokenVerifier, DeviceKeyDirectory, ChatDirectory), fail-closed khi chưa nối.
+ĐƯỢC sửa: server/src/files/, server/src/jobs/, file mới cho control routes, server/test/files-*.ts, server/test/message-control*.ts, server/src/app.ts (1 dòng). KHÔNG sửa server/package.json dependencies, prisma schema (ask nếu cần), contracts/. Không chạy server trên cổng 8443.
+Xong khi: `cd server && npm test && npm run lint && npm run build` exit 0; test: upload sai magic/quá cỡ/upload lần 2 bị từ chối, non-audience GET 404, file trên đĩa không chứa plaintext mẫu, recall sau 10 phút/người khác/chữ ký sai bị từ chối, recall idempotent, expiry deny khi job tắt, job xóa file vật lý, hide/clear chỉ ảnh hưởng user gọi.
+CẤM (áp dụng mọi task Lát 2):
+- KHÔNG git commit/push/branch (LEAD commit sau review).
+- KHÔNG xóa dữ liệu ngoài repo (cache, Recycle Bin, Docker prune...). Thiếu dung lượng (ổ D rất ít chỗ) thì `ask`.
+- KHÔNG chạy server phụ trên cổng 8443 (gateway thật dùng).
+- KHÔNG ghi Claude/AI/agent nào là tác giả hay co-author trong code, commit, docs.
+- Không log plaintext/khóa/token; không fallback plaintext khi giải mã lỗi.
+- Không sửa vùng của Hải (auth, sessions, devices, users, rate-limit, audit, platform/security, screens Login/SignUp/Profile/Account/Devices/LockScreen) và Quân (friends, groups, chats, policy, presence, push, admin, plugins/, Caddyfile, screens Users/Friends/Group*/ChatInfo/Admin/Settings). contracts/ đã đóng băng: muốn đổi thì `ask`.
+- Báo lỗi trung thực: phần nào đã chạy test thật, phần nào suy luận. Nêu rõ lệnh + exit code.
+- Đọc docs/plan/02-final-plan.md (mục 4, 5, 6) và contracts/ trước khi làm.
