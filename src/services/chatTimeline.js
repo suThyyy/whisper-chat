@@ -134,9 +134,9 @@ export const createMessageOpener = ({ getIdentity, keyDirectory, refreshRoster, 
       if (header.type === 'text') {
         ({ text } = parseTextPlaintext(plaintext));
       } else {
-        // File UI is a later task; keep the verified descriptor in memory only.
+        // The verified descriptor (incl. the file key) stays in memory only.
         attachment = parseAttachmentPlaintext(plaintext);
-        text = ATTACHMENT_PLACEHOLDER_TEXT;
+        text = '';
       }
     } catch (error) {
       return unverifiedItem({ createdAt, messageId: claimedId, seq });
@@ -301,7 +301,60 @@ export const createChatTimeline = () => {
 
   const clear = () => items.clear();
 
-  return { clear, get, latestSeq, list, markRecalled, remove, size: () => items.size, upsert };
+  /** Drop every item whose signed expiresAt has passed; returns the removed messageIds. */
+  const pruneExpired = (nowMs) => {
+    const removed = [];
+
+    items.forEach((item, messageId) => {
+      if (typeof item.expiresAt === 'number' && item.expiresAt <= nowMs) {
+        removed.push(messageId);
+      }
+    });
+    removed.forEach((messageId) => items.delete(messageId));
+
+    return removed;
+  };
+
+  const nextExpiry = () => {
+    let best = null;
+
+    items.forEach((item) => {
+      if (typeof item.expiresAt === 'number' && (best === null || item.expiresAt < best)) {
+        best = item.expiresAt;
+      }
+    });
+
+    return best;
+  };
+
+  /** After POST /chats/{c}/clear: drop committed items with seq <= clearedThroughSeq. */
+  const clearThrough = (clearedThroughSeq) => {
+    const limit = BigInt(clearedThroughSeq);
+    const removed = [];
+
+    items.forEach((item, messageId) => {
+      if (item.seq && BigInt(item.seq) <= limit) {
+        removed.push(messageId);
+      }
+    });
+    removed.forEach((messageId) => items.delete(messageId));
+
+    return removed;
+  };
+
+  return {
+    clear,
+    clearThrough,
+    get,
+    latestSeq,
+    list,
+    markRecalled,
+    nextExpiry,
+    pruneExpired,
+    remove,
+    size: () => items.size,
+    upsert,
+  };
 };
 
 /**
@@ -368,8 +421,14 @@ export const toGiftedMessage = (item, { myUserId, nameOf } = {}) => {
     return { ...base, recalled: true, text: RECALLED_TEXT, user };
   }
 
+  const attachment = item.attachment
+    ? { filename: item.attachment.filename, mime: item.attachment.mime, size: item.attachment.size }
+    : null;
+
   return {
     ...base,
+    attachment,
+    expiresAt: typeof item.expiresAt === 'number' ? item.expiresAt : null,
     mine: Boolean(myUserId) && userId === myUserId,
     pending: item.status === ITEM_STATUS.SENDING,
     received: item.status === ITEM_STATUS.VERIFIED || item.status === ITEM_STATUS.SENT,
@@ -377,4 +436,37 @@ export const toGiftedMessage = (item, { myUserId, nameOf } = {}) => {
     text: item.text || '',
     user,
   };
+};
+
+const SEARCHABLE = new Set([ITEM_STATUS.VERIFIED, ITEM_STATUS.SENT, ITEM_STATUS.SENDING]);
+
+const foldForSearch = (value) =>
+  String(value || '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+
+/**
+ * Local search over items already decrypted on this device (text and attachment file names).
+ * Pure: the query never leaves the device. Diacritics-insensitive ("tham" finds "thắm").
+ */
+export const searchItems = (items, query) => {
+  const needle = foldForSearch(query).trim();
+
+  if (!needle) {
+    return [];
+  }
+
+  return (items || []).filter((item) => {
+    if (!item || !SEARCHABLE.has(item.status)) {
+      return false;
+    }
+
+    const haystack = [item.text, item.attachment && item.attachment.filename]
+      .filter(Boolean)
+      .join(' ');
+
+    return foldForSearch(haystack).includes(needle);
+  });
 };

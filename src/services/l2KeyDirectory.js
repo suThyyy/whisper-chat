@@ -48,6 +48,7 @@ export const createKeyDirectory = ({ onKeyEvent } = {}) => {
           existing.x25519Public !== device.x25519Public ||
           existing.ed25519Public !== device.ed25519Public
         ) {
+          emit({ deviceId: device.deviceId, type: 'trust-conflict', userId: device.userId });
           throw makeError('TRUST_CONFLICT', 'A pinned device key changed');
         }
       } else {

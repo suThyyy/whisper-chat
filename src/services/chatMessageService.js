@@ -25,6 +25,7 @@ import {
   secureRandomBytes,
   makeTextPlaintext,
   computeEnvelopeHash,
+  makeAttachmentPlaintext,
 } from '../security';
 
 const CHAT_MESSAGE_PAGE_SIZE = 50;
@@ -860,16 +861,11 @@ export const createSenderCounter = ({
  * is copied as-is into header.rosterRevision. Without it the server cannot accept the envelope,
  * so this refuses instead of guessing a revision.
  */
-export const buildTextEnvelope = ({
-  identity,
-  roster,
-  chatId,
-  messageId,
-  senderCounter,
-  text,
-  clientSentAt,
-  expiresAt = null,
-}) => {
+const buildEnvelope = (
+  { identity, roster, chatId, messageId, senderCounter, clientSentAt, expiresAt = null },
+  type,
+  plaintext
+) => {
   if (!roster || !roster.rosterRevision) {
     throw makeOutboxError(
       'ROSTER_REVISION_UNAVAILABLE',
@@ -882,7 +878,7 @@ export const buildTextEnvelope = ({
     clientSentAt,
     expiresAt,
     messageId,
-    plaintext: makeTextPlaintext(text),
+    plaintext,
     roster: roster.devices,
     rosterRevision: roster.rosterRevision,
     sender: {
@@ -892,6 +888,44 @@ export const buildTextEnvelope = ({
       userId: identity.userId,
     },
     senderCounter,
-    type: 'text',
+    type,
   });
+};
+
+export const buildTextEnvelope = (options) =>
+  buildEnvelope(options, 'text', makeTextPlaintext(options.text));
+
+/** Attachment message: the descriptor (attachmentId, FK, hash, size, name, MIME) is E2EE. */
+export const buildAttachmentEnvelope = (options) =>
+  buildEnvelope(options, 'attachment', makeAttachmentPlaintext(options.attachment));
+
+/*
+ * Self-destruct choices. The server accepts expiresAt in [now + 60 s, now + 24 h] by ITS clock
+ * at submit time, so the extremes keep a margin for clock skew and outbox latency.
+ */
+export const EXPIRY_MARGIN_MS = 15000;
+export const EXPIRY_OPTIONS = Object.freeze([
+  { label: 'Tắt', ttlMs: null },
+  { label: '1 phút', ttlMs: 60000 },
+  { label: '5 phút', ttlMs: 5 * 60000 },
+  { label: '1 giờ', ttlMs: 60 * 60000 },
+  { label: '24 giờ', ttlMs: 24 * 60 * 60000 },
+]);
+
+export const expiresAtFor = (ttlMs, nowMs) => {
+  if (ttlMs === null || ttlMs === undefined) {
+    return null;
+  }
+
+  const clamped = Math.min(Math.max(ttlMs, 60000), 24 * 60 * 60000);
+
+  if (clamped <= 60000) {
+    return nowMs + 60000 + EXPIRY_MARGIN_MS;
+  }
+
+  if (clamped >= 24 * 60 * 60000) {
+    return nowMs + clamped - EXPIRY_MARGIN_MS;
+  }
+
+  return nowMs + clamped;
 };

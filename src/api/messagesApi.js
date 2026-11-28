@@ -302,6 +302,12 @@ export const createMessagesApi = ({ baseUrl, getAccessToken, fetchImpl, request 
       path: `/chats/${encodeSegment(chatId)}/messages/${encodeSegment(messageId)}/local`,
     });
 
+  const clearChat = ({ chatId } = {}) =>
+    client.request({
+      method: 'POST',
+      path: `/chats/${encodeSegment(chatId)}/clear`,
+    });
+
   const recallMessage = ({ chatId, messageId, control } = {}) =>
     client.request({
       method: 'POST',
@@ -310,6 +316,7 @@ export const createMessagesApi = ({ baseUrl, getAccessToken, fetchImpl, request 
     });
 
   return {
+    clearChat,
     fetchMessage,
     getMessage,
     hideLocalMessage,

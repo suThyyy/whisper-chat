@@ -1,13 +1,18 @@
 import PropTypes from 'prop-types';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import EmojiModal from 'react-native-emoji-modal';
+import * as DocumentPicker from 'expo-document-picker';
 import { Send, GiftedChat, InputToolbar } from 'react-native-gifted-chat';
 import React, { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
   Alert,
+  Linking,
   Keyboard,
+  FlatList,
+  TextInput,
   StyleSheet,
   BackHandler,
   TouchableOpacity,
@@ -15,20 +20,33 @@ import {
 } from 'react-native';
 
 import { colors } from '../config/constants';
-import { getL2ChatRuntime } from '../realtime/l2ChatRuntime';
+import ChatMessageMenu from '../components/ChatMessageMenu';
+import { copyMessageText } from '../components/ChatClipboard';
 import ChatMessageBubble from '../components/ChatMessageBubble';
+import { EXPIRY_OPTIONS } from '../services/chatMessageService';
 import { ITEM_STATUS, toGiftedMessage } from '../services/chatTimeline';
 import { hasL2Session, subscribeL2Session } from '../services/l2Session';
+import SafetyNumber, { SafetyNumberBanner } from '../components/SafetyNumber';
+import { RECALL_WINDOW_MS, getL2ChatRuntime } from '../realtime/l2ChatRuntime';
+import { ALLOWED_MIME, MAX_FILE_BYTES, FileCheckError, fileCheckMessage } from '../services/fileCheck';
+import {
+  prepareImageAsset,
+  attachmentErrorText,
+  prepareDocumentAsset,
+} from '../services/attachmentService';
 
 /*
- * 1-1 / group chat over Lát 2: messages are encrypted with wc-e2ee-v1 before they leave the
- * device (encrypted outbox) and only shown after signature + GCM verification. Plaintext is kept
- * in memory only. File/image, recall, TTL, search and safety-number UI come in later tasks.
+ * 1-1 / group chat over Lát 2: messages and files are encrypted with wc-e2ee-v1 before they leave
+ * the device (encrypted outbox) and only shown after signature + GCM verification. Plaintext is
+ * kept in memory, decrypted files only in the app cache under random names.
  */
 
 const SEND_ERROR_TEXT = {
+  FILE_UPLOAD_FAILED: 'Không tải được tệp lên máy chủ.',
   L2_SESSION_UNAVAILABLE: 'Phiên bảo mật chưa sẵn sàng. Hãy đăng nhập lại.',
   NETWORK_ERROR: 'Không kết nối được máy chủ. Tin chưa được gửi.',
+  RECALL_NOT_ALLOWED: 'Chỉ thu hồi được tin của bạn đã gửi thành công.',
+  RECALL_WINDOW_EXPIRED: 'Chỉ thu hồi được trong 10 phút sau khi gửi.',
   ROSTER_INVALID: 'Danh sách thiết bị của cuộc trò chuyện không hợp lệ. Tin chưa được gửi.',
   ROSTER_REVISION_UNAVAILABLE: 'Máy chủ chưa cung cấp phiên bản danh sách thiết bị. Tin chưa được gửi.',
   TRUST_CONFLICT: 'Khóa của một thiết bị đã thay đổi bất thường. Tin chưa được gửi.',
@@ -37,31 +55,64 @@ const SEND_ERROR_TEXT = {
 const sendErrorText = (error) =>
   (error && SEND_ERROR_TEXT[error.code]) || 'Không gửi được tin nhắn. Vui lòng thử lại.';
 
+const fileErrorText = (error) => {
+  if (error instanceof FileCheckError) {
+    return fileCheckMessage(error);
+  }
+
+  if (error && SEND_ERROR_TEXT[error.code]) {
+    return SEND_ERROR_TEXT[error.code];
+  }
+
+  return attachmentErrorText(error);
+};
+
+const isUuid = (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+
 const RenderLoading = () => (
   <View style={styles.loadingContainer}>
     <ActivityIndicator size="large" color={colors.teal} />
   </View>
 );
 
-const RenderActions = (handleEmojiPanel) => (
+const IconButton = ({ icon, label, onPress, badge, testID }) => (
   <TouchableOpacity
-    accessibilityHint="Mở bảng emoji"
-    accessibilityLabel="Emoji"
+    accessibilityLabel={label}
     accessibilityRole="button"
-    style={styles.emojiIcon}
-    onPress={handleEmojiPanel}
+    onPress={onPress}
+    style={styles.iconButton}
+    testID={testID}
   >
-    <View>
-      <Ionicons name="happy-outline" size={32} color={colors.teal} />
-    </View>
+    <Ionicons name={icon} size={26} color={colors.teal} />
+    {badge ? <Text style={styles.iconBadge}>{badge}</Text> : null}
   </TouchableOpacity>
 );
 
-const RenderInputToolbar = (props, handleEmojiPanel) => (
+IconButton.propTypes = {
+  badge: PropTypes.string,
+  icon: PropTypes.string.isRequired,
+  label: PropTypes.string.isRequired,
+  onPress: PropTypes.func.isRequired,
+  testID: PropTypes.string,
+};
+
+const RenderInputToolbar = (props, { onEmoji, onAttach, onTimer, timerLabel }) => (
   <View style={styles.toolbarRow}>
     <InputToolbar
       {...props}
-      renderActions={() => RenderActions(handleEmojiPanel)}
+      renderActions={() => (
+        <View style={styles.actionsRow}>
+          <IconButton icon="happy-outline" label="Emoji" onPress={onEmoji} />
+          <IconButton icon="attach-outline" label="Đính kèm ảnh hoặc tệp" onPress={onAttach} />
+          <IconButton
+            badge={timerLabel}
+            icon="timer-outline"
+            label={`Tự hủy: ${timerLabel || 'tắt'}`}
+            onPress={onTimer}
+            testID="chat-expiry-toggle"
+          />
+        </View>
+      )}
       containerStyle={styles.inputToolbar}
     />
     <Send
@@ -80,10 +131,17 @@ const RenderInputToolbar = (props, handleEmojiPanel) => (
 function Chat({ route }) {
   const chatId = route.params.id;
   const [sessionReady, setSessionReady] = useState(hasL2Session());
-  const [view, setView] = useState({ hasMore: true, items: [], loadingOlder: false });
+  const [view, setView] = useState({ hasMore: true, items: [], keyAlert: null, loadingOlder: false });
   const [myUserId, setMyUserId] = useState(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [modal, setModal] = useState(false);
+  const [expiryIndex, setExpiryIndex] = useState(0);
+  const [menu, setMenu] = useState(null);
+  const [attachmentStates, setAttachmentStates] = useState({});
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [safety, setSafety] = useState({ error: null, info: null, loading: false, visible: false });
+  const [busy, setBusy] = useState(false);
   const handleRef = useRef(null);
 
   useEffect(() => subscribeL2Session(({ ready }) => setSessionReady(ready)), []);
@@ -129,28 +187,198 @@ function Chat({ route }) {
     [myUserId, view.items]
   );
 
-  const failedCount = view.items.filter((item) => item.status === ITEM_STATUS.FAILED).length;
-  const sendingCount = view.items.filter((item) => item.status === ITEM_STATUS.SENDING).length;
+  // Forget decrypted-file UI state for messages that left the timeline (recall/expiry/clear).
+  useEffect(() => {
+    const present = new Set(
+      view.items.filter((item) => item.attachment).map((item) => item.messageId)
+    );
+    setAttachmentStates((previous) => {
+      const keys = Object.keys(previous);
 
-  const sendText = useCallback(async (text) => {
+      if (keys.every((key) => present.has(key))) {
+        return previous;
+      }
+
+      const next = {};
+      keys.filter((key) => present.has(key)).forEach((key) => {
+        next[key] = previous[key];
+      });
+
+      return next;
+    });
+  }, [view.items]);
+
+  const searchResults = useMemo(() => {
     const handle = handleRef.current;
 
-    if (!handle || !text || !text.trim()) {
-      return;
+    if (!searchOpen || !handle || !searchQuery.trim()) {
+      return [];
     }
 
-    try {
-      await handle.sendText(text);
-    } catch (error) {
-      Alert.alert('Chưa gửi được', sendErrorText(error));
-    }
-  }, []);
+    return handle.search(searchQuery);
+    // view.items: re-run when the timeline changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchOpen, searchQuery, view.items]);
+
+  const failedCount = view.items.filter((item) => item.status === ITEM_STATUS.FAILED).length;
+  const sendingCount = view.items.filter((item) => item.status === ITEM_STATUS.SENDING).length;
+  const expiryOption = EXPIRY_OPTIONS[expiryIndex];
+
+  const sendText = useCallback(
+    async (text) => {
+      const handle = handleRef.current;
+
+      if (!handle || !text || !text.trim()) {
+        return;
+      }
+
+      try {
+        await handle.sendText(text, { ttlMs: expiryOption.ttlMs });
+      } catch (error) {
+        Alert.alert('Chưa gửi được', sendErrorText(error));
+      }
+    },
+    [expiryOption]
+  );
 
   const onSend = useCallback(
     (outgoing = []) => {
       outgoing.forEach((message) => sendText(message.text));
     },
     [sendText]
+  );
+
+  const sendFile = useCallback(
+    async (prepare) => {
+      const handle = handleRef.current;
+
+      if (!handle || busy) {
+        return;
+      }
+
+      setBusy(true);
+
+      try {
+        const file = await prepare();
+
+        if (file) {
+          await handle.sendAttachment(file, { ttlMs: expiryOption.ttlMs });
+        }
+      } catch (error) {
+        Alert.alert('Không gửi được tệp', fileErrorText(error));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, expiryOption]
+  );
+
+  const pickImage = useCallback(
+    () =>
+      sendFile(async () => {
+        const result = await ImagePicker.launchImageLibraryAsync({
+          allowsMultipleSelection: false,
+          exif: false,
+          mediaTypes: ['images'],
+          quality: 1,
+        });
+
+        if (result.canceled || !result.assets || !result.assets[0]) {
+          return null;
+        }
+
+        return prepareImageAsset(result.assets[0]);
+      }),
+    [sendFile]
+  );
+
+  const pickDocument = useCallback(
+    () =>
+      sendFile(async () => {
+        const result = await DocumentPicker.getDocumentAsync({
+          copyToCacheDirectory: true,
+          multiple: false,
+          type: Object.keys(ALLOWED_MIME),
+        });
+
+        if (result.canceled || !result.assets || !result.assets[0]) {
+          return null;
+        }
+
+        const asset = result.assets[0];
+
+        if (typeof asset.size === 'number' && asset.size > MAX_FILE_BYTES) {
+          throw new FileCheckError('FILE_TOO_LARGE');
+        }
+
+        return prepareDocumentAsset(asset);
+      }),
+    [sendFile]
+  );
+
+  const openAttach = useCallback(() => {
+    Keyboard.dismiss();
+    setMenu({
+      actions: [
+        { icon: 'image-outline', key: 'image', label: 'Ảnh (đã xóa EXIF/GPS)', onPress: pickImage },
+        { icon: 'document-outline', key: 'file', label: 'Tệp PDF / TXT', onPress: pickDocument },
+      ],
+      title: 'Gửi tệp mã hóa đầu-cuối (tối đa 10 MB)',
+    });
+  }, [pickDocument, pickImage]);
+
+  const cycleExpiry = useCallback(() => {
+    setExpiryIndex((index) => (index + 1) % EXPIRY_OPTIONS.length);
+  }, []);
+
+  const showAttachment = useCallback((entry) => {
+    if (entry.isImage) {
+      return;
+    }
+
+    if (entry.mime === 'text/plain') {
+      Alert.alert(entry.filename, entry.text === null ? '' : entry.text.slice(0, 4000));
+      return;
+    }
+
+    Linking.openURL(entry.contentUri || entry.uri).catch(() => {
+      Alert.alert(
+        entry.filename,
+        'Đã giải mã tệp vào bộ nhớ tạm của ứng dụng, nhưng thiết bị không có ứng dụng để mở loại tệp này.'
+      );
+    });
+  }, []);
+
+  const openAttachment = useCallback(
+    async (messageId) => {
+      const handle = handleRef.current;
+
+      if (!handle) {
+        return;
+      }
+
+      const cached = handle.getCachedAttachment(messageId);
+
+      if (cached) {
+        setAttachmentStates((previous) => ({ ...previous, [messageId]: { entry: cached, status: 'ready' } }));
+        showAttachment(cached);
+        return;
+      }
+
+      setAttachmentStates((previous) => ({ ...previous, [messageId]: { status: 'loading' } }));
+
+      try {
+        const entry = await handle.openAttachment(messageId);
+        setAttachmentStates((previous) => ({ ...previous, [messageId]: { entry, status: 'ready' } }));
+        showAttachment(entry);
+      } catch (error) {
+        setAttachmentStates((previous) => ({
+          ...previous,
+          [messageId]: { error: attachmentErrorText(error), status: 'error' },
+        }));
+      }
+    },
+    [showAttachment]
   );
 
   const onLoadEarlier = useCallback(() => {
@@ -161,28 +389,120 @@ function Chat({ route }) {
     }
   }, [view.hasMore, view.loadingOlder]);
 
-  const handleMessageLongPress = useCallback((_context, message) => {
+  const runAction = useCallback((task, title) => {
+    task().catch((error) => Alert.alert(title, sendErrorText(error)));
+  }, []);
+
+  const handleMessageLongPress = useCallback(
+    (_context, message) => {
+      const handle = handleRef.current;
+
+      if (!handle || !message) {
+        return;
+      }
+
+      const id = message._id;
+      const actions = [];
+
+      if (message.status === ITEM_STATUS.FAILED) {
+        actions.push({
+          icon: 'refresh-outline',
+          key: 'retry',
+          label: 'Gửi lại',
+          onPress: () => runAction(() => handle.retry(id), 'Chưa gửi được'),
+        });
+        actions.push({
+          destructive: true,
+          icon: 'trash-outline',
+          key: 'discard',
+          label: 'Xóa tin chưa gửi',
+          onPress: () => handle.discard(id).catch(() => {}),
+        });
+      }
+
+      if (!message.unverified && !message.recalled && message.text && !message.attachment) {
+        actions.push({
+          icon: 'copy-outline',
+          key: 'copy',
+          label: 'Sao chép (tự xóa sau 30 giây)',
+          onPress: () => copyMessageText(message.text).catch(() => {}),
+        });
+      }
+
+      const createdAt = message.createdAt instanceof Date ? message.createdAt.getTime() : 0;
+
+      if (
+        message.mine &&
+        message.sent &&
+        !message.recalled &&
+        Date.now() - createdAt <= RECALL_WINDOW_MS
+      ) {
+        actions.push({
+          icon: 'return-down-back-outline',
+          key: 'recall',
+          label: 'Thu hồi với mọi người',
+          onPress: () => runAction(() => handle.recall(id), 'Không thu hồi được'),
+        });
+      }
+
+      if (message.sent && isUuid(id)) {
+        actions.push({
+          destructive: true,
+          icon: 'eye-off-outline',
+          key: 'hide',
+          label: 'Xóa phía tôi',
+          onPress: () => runAction(() => handle.hideForMe(id), 'Không xóa được'),
+        });
+      }
+
+      if (actions.length) {
+        setMenu({ actions, title: null });
+      }
+    },
+    [runAction]
+  );
+
+  const confirmClearChat = useCallback(() => {
     const handle = handleRef.current;
 
-    if (!handle || message.status !== ITEM_STATUS.FAILED) {
+    if (!handle) {
       return;
     }
 
-    Alert.alert('Tin chưa gửi được', 'Gửi lại tin này?', [
-      {
-        onPress: () =>
-          handle.retry(message._id).catch((error) => {
-            Alert.alert('Chưa gửi được', sendErrorText(error));
-          }),
-        text: 'Gửi lại',
-      },
-      {
-        onPress: () => handle.discard(message._id).catch(() => {}),
-        style: 'destructive',
-        text: 'Xóa',
-      },
-      { style: 'cancel', text: 'Hủy' },
-    ]);
+    Alert.alert(
+      'Xóa cuộc trò chuyện?',
+      'Mọi tin hiện có sẽ bị ẩn trên tài khoản của bạn. Người khác vẫn thấy tin của họ.',
+      [
+        { style: 'cancel', text: 'Hủy' },
+        {
+          onPress: () => runAction(() => handle.clearChat(), 'Không xóa được'),
+          style: 'destructive',
+          text: 'Xóa',
+        },
+      ]
+    );
+  }, [runAction]);
+
+  const openSafety = useCallback(async () => {
+    const handle = handleRef.current;
+
+    if (!handle) {
+      return;
+    }
+
+    setSafety({ error: null, info: null, loading: true, visible: true });
+
+    try {
+      const info = await handle.getSafetyInfo();
+      setSafety({ error: null, info, loading: false, visible: true });
+    } catch (error) {
+      setSafety({
+        error: 'Không lấy được danh sách thiết bị để tính mã an toàn.',
+        info: null,
+        loading: false,
+        visible: true,
+      });
+    }
   }, []);
 
   const handleEmojiPanel = useCallback(() => {
@@ -232,6 +552,10 @@ function Chat({ route }) {
   );
 
   const renderFooter = useCallback(() => {
+    if (busy) {
+      return <Text style={styles.statusBanner}>Đang mã hóa và tải tệp lên...</Text>;
+    }
+
     if (failedCount > 0) {
       return (
         <Text style={styles.statusBanner}>
@@ -245,7 +569,7 @@ function Chat({ route }) {
     }
 
     return null;
-  }, [failedCount, sendingCount]);
+  }, [busy, failedCount, sendingCount]);
 
   if (!sessionReady) {
     return (
@@ -260,14 +584,84 @@ function Chat({ route }) {
 
   return (
     <>
+      <View style={styles.topBar}>
+        <IconButton
+          icon={searchOpen ? 'close-outline' : 'search-outline'}
+          label={searchOpen ? 'Đóng tìm kiếm' : 'Tìm trong cuộc trò chuyện'}
+          onPress={() => {
+            setSearchOpen((open) => !open);
+            setSearchQuery('');
+          }}
+          testID="chat-search-toggle"
+        />
+        <IconButton
+          icon="shield-checkmark-outline"
+          label="Mã an toàn"
+          onPress={openSafety}
+          testID="chat-safety-open"
+        />
+        <IconButton icon="trash-outline" label="Xóa cuộc trò chuyện phía tôi" onPress={confirmClearChat} />
+      </View>
+      <SafetyNumberBanner
+        alert={view.keyAlert}
+        onDismiss={() => handleRef.current && handleRef.current.acknowledgeKeyAlert()}
+        onPress={openSafety}
+      />
+      {searchOpen ? (
+        <View style={styles.searchPanel}>
+          <TextInput
+            accessibilityLabel="Từ khóa tìm kiếm"
+            autoFocus
+            onChangeText={setSearchQuery}
+            placeholder="Tìm trong tin đã giải mã trên máy này"
+            style={styles.searchInput}
+            value={searchQuery}
+          />
+          <FlatList
+            data={searchResults}
+            keyExtractor={(item) => item.messageId}
+            keyboardShouldPersistTaps="handled"
+            ListEmptyComponent={
+              searchQuery.trim() ? <Text style={styles.searchEmpty}>Không tìm thấy.</Text> : null
+            }
+            renderItem={({ item }) => (
+              <View style={styles.searchRow}>
+                <Text numberOfLines={2} style={styles.searchText}>
+                  {item.attachment ? `📎 ${item.attachment.filename}` : item.text}
+                </Text>
+                <Text style={styles.searchTime}>
+                  {new Date(item.createdAt || item.clientSentAt || 0).toLocaleString()}
+                </Text>
+              </View>
+            )}
+            style={styles.searchList}
+          />
+          <Text style={styles.searchNote}>
+            Chỉ tìm trong tin đã tải và giải mã trên máy này; từ khóa không gửi lên máy chủ.
+          </Text>
+        </View>
+      ) : null}
       <GiftedChat
         messages={messages}
         onSend={onSend}
         user={{ _id: myUserId || '__me__' }}
         showAvatarForEveryMessage={false}
         showUserAvatar={false}
-        renderBubble={(props) => <ChatMessageBubble {...props} />}
-        renderInputToolbar={(props) => RenderInputToolbar(props, handleEmojiPanel)}
+        renderBubble={(props) => (
+          <ChatMessageBubble
+            {...props}
+            attachmentStates={attachmentStates}
+            onOpenAttachment={openAttachment}
+          />
+        )}
+        renderInputToolbar={(props) =>
+          RenderInputToolbar(props, {
+            onAttach: openAttach,
+            onEmoji: handleEmojiPanel,
+            onTimer: cycleExpiry,
+            timerLabel: expiryOption.ttlMs ? expiryOption.label : '',
+          })
+        }
         renderTicks={renderTicks}
         renderChatFooter={renderFooter}
         renderLoading={RenderLoading}
@@ -283,6 +677,20 @@ function Chat({ route }) {
         scrollToBottomStyle={styles.scrollToBottomStyle}
       />
       {initialLoading && messages.length === 0 && <RenderLoading />}
+
+      <ChatMessageMenu
+        actions={menu ? menu.actions : []}
+        onClose={() => setMenu(null)}
+        title={menu ? menu.title : null}
+        visible={Boolean(menu)}
+      />
+      <SafetyNumber
+        error={safety.error}
+        info={safety.info}
+        loading={safety.loading}
+        onClose={() => setSafety({ error: null, info: null, loading: false, visible: false })}
+        visible={safety.visible}
+      />
 
       {modal && (
         <EmojiModal
@@ -301,6 +709,10 @@ function Chat({ route }) {
 }
 
 const styles = StyleSheet.create({
+  actionsRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+  },
   centered: {
     alignItems: 'center',
     backgroundColor: '#fff',
@@ -313,16 +725,21 @@ const styles = StyleSheet.create({
     height: 348,
     width: 396,
   },
-  emojiIcon: {
+  emojiModal: {},
+  iconBadge: {
+    color: colors.teal,
+    fontSize: 9,
+    fontWeight: '700',
+    position: 'absolute',
+    right: 0,
+    top: 2,
+  },
+  iconButton: {
     alignItems: 'center',
-    borderRadius: 22,
-    bottom: 2,
     height: 44,
     justifyContent: 'center',
-    marginLeft: 4,
-    width: 44,
+    width: 40,
   },
-  emojiModal: {},
   inputToolbar: {
     alignItems: 'center',
     backgroundColor: 'white',
@@ -332,7 +749,7 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     marginHorizontal: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
     paddingVertical: 6,
   },
   loadingContainer: {
@@ -356,6 +773,48 @@ const styles = StyleSheet.create({
   scrollToBottomStyle: {
     backgroundColor: colors.primary,
   },
+  searchEmpty: {
+    color: '#64748B',
+    padding: 12,
+  },
+  searchInput: {
+    backgroundColor: '#F1F5F9',
+    borderRadius: 18,
+    fontSize: 15,
+    marginHorizontal: 12,
+    marginVertical: 8,
+    minHeight: 40,
+    paddingHorizontal: 14,
+  },
+  searchList: {
+    maxHeight: 220,
+  },
+  searchNote: {
+    color: '#64748B',
+    fontSize: 11,
+    paddingBottom: 6,
+    paddingHorizontal: 14,
+  },
+  searchPanel: {
+    backgroundColor: 'white',
+    borderBottomWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  searchRow: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  searchText: {
+    color: '#0F172A',
+    fontSize: 14,
+  },
+  searchTime: {
+    color: '#94A3B8',
+    fontSize: 11,
+    marginTop: 2,
+  },
   sendIconContainer: {
     alignItems: 'center',
     height: 44,
@@ -378,6 +837,14 @@ const styles = StyleSheet.create({
     backgroundColor: 'white',
     flexDirection: 'row',
     paddingVertical: 4,
+  },
+  topBar: {
+    backgroundColor: 'white',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: '#E2E8F0',
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    paddingHorizontal: 8,
   },
 });
 

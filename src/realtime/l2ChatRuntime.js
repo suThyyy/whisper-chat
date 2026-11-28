@@ -7,39 +7,61 @@
  *          a new counter under the same messageId, replace and flush again.
  * Receive: inbox.changed / GET /sync -> GET /chats/{c}/messages/{m} -> decrypt or verify recall.
  * History: GET /chats/{c}/messages pages (<=50), merged by messageId into one timeline.
+ * Files:   see services/attachmentService (one encrypted file per attachment message).
+ * Controls: recall (signed control), hide-for-me, clear-for-me; expired items (signed
+ *          header.expiresAt) are dropped from the timeline and their cached files deleted.
  *
  * Plaintext only exists in memory. Nothing here logs plaintext, envelopes, keys or tokens.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { createSyncApi } from './syncApi';
+import { createFilesApi } from '../api/filesApi';
 import { createRealtimeClient } from './socketClient';
 import { createKeyDirectory } from '../services/l2KeyDirectory';
 import { createHttpClient, createMessagesApi } from '../api/messagesApi';
+import { safetyNumber, formatFingerprint, createRecallControl } from '../security';
 import { resolveChatsAdapter as defaultResolveChatsAdapter } from '../services/l2Chats';
 import {
-  ITEM_STATUS,
-  createChatTimeline,
-  createHistoryPager,
-  createMessageOpener,
-} from '../services/chatTimeline';
+  uploadAttachment,
+  downloadAttachment,
+  createAttachmentCache,
+} from '../services/attachmentService';
 import {
   getL2SessionGeneration,
   l2Session as defaultSession,
   randomUuid as defaultRandomUuid,
 } from '../services/l2Session';
 import {
+  ITEM_STATUS,
+  searchItems,
+  createChatTimeline,
+  createHistoryPager,
+  createMessageOpener,
+} from '../services/chatTimeline';
+import {
   createOutbox,
+  expiresAtFor,
   OUTBOX_STATUS,
   buildTextEnvelope,
   outboxRetryDelayMs,
   createSenderCounter,
+  buildAttachmentEnvelope,
 } from '../services/chatMessageService';
 
 export const SYNC_CURSOR_PREFIX = 'wc:sync-cursor:v1';
 const MAX_REBUILDS = 2;
 const READ_RECEIPT_DELAY_MS = 1500;
 const ROSTER_REFRESH_MIN_MS = 2000;
+export const RECALL_WINDOW_MS = 10 * 60 * 1000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+const runtimeError = (code, message) => {
+  const error = new Error(message);
+  error.code = code;
+
+  return error;
+};
 
 const isRetryable = (error) =>
   Boolean(error) &&
@@ -73,12 +95,26 @@ export const createL2ChatRuntime = (deps = {}) => {
     now = () => Date.now(),
     randomUuid = defaultRandomUuid,
     timers = { clearTimeout, setTimeout },
+    attachmentStore,
   } = deps;
 
   const chats = new Map();
   const rosterFetchedAt = new Map();
   const rosterInFlight = new Map();
-  const keyDirectory = createKeyDirectory({ onKeyEvent });
+  const attachmentCache = createAttachmentCache({ store: attachmentStore });
+  const downloads = new Map();
+  let learningChatId = null;
+  // eslint-disable-next-line no-use-before-define
+  const noteKeyEvent = (event) => recordKeyEvent(learningChatId, event);
+  const keyDirectory = createKeyDirectory({
+    onKeyEvent: (event) => {
+      noteKeyEvent(event);
+
+      if (typeof onKeyEvent === 'function') {
+        onKeyEvent(event);
+      }
+    },
+  });
   let clientsPromise = null;
   let realtime = null;
   let flushTimer = null;
@@ -122,6 +158,7 @@ export const createL2ChatRuntime = (deps = {}) => {
         return {
           chatsAdapter: injectedChatsAdapter || resolveChatsAdapter({ request: http.request }),
           counter: createSenderCounter({ getDeviceContext, now, storage }),
+          filesApi: createFilesApi({ request: http.request }),
           http,
           messagesApi,
           outbox,
@@ -141,8 +178,17 @@ export const createL2ChatRuntime = (deps = {}) => {
   const fetchRoster = async (chatId) => {
     const { chatsAdapter } = await getClients();
     const roster = await chatsAdapter.getRoster(chatId);
-    keyDirectory.learn(roster.devices);
+    learningChatId = chatId;
+
+    try {
+      keyDirectory.learn(roster.devices);
+    } finally {
+      learningChatId = null;
+    }
+
     rosterFetchedAt.set(chatId, now());
+    // eslint-disable-next-line no-use-before-define
+    chatState(chatId).lastRoster = roster;
 
     return roster;
   };
@@ -172,7 +218,12 @@ export const createL2ChatRuntime = (deps = {}) => {
   const chatState = (chatId) => {
     if (!chats.has(chatId)) {
       chats.set(chatId, {
+        clearedThroughSeq: null,
+        expiryAt: null,
+        expiryTimer: null,
         historyError: null,
+        keyAlert: null,
+        lastRoster: null,
         listeners: new Set(),
         loadingOlder: false,
         olderPromise: null,
@@ -190,8 +241,41 @@ export const createL2ChatRuntime = (deps = {}) => {
     hasMore: state.pager ? state.pager.hasMore() : true,
     historyError: state.historyError,
     items: state.timeline.list(),
+    keyAlert: state.keyAlert,
     loadingOlder: state.loadingOlder,
   });
+
+  const purgeFiles = (messageIds) => {
+    messageIds.forEach((messageId) => {
+      attachmentCache.purge(messageId).catch(() => {});
+    });
+  };
+
+  // Hide expired items now and wake up again at the next signed expiresAt.
+  const sweepExpired = (chatId, state) => {
+    purgeFiles(state.timeline.pruneExpired(now()));
+    const next = state.timeline.nextExpiry();
+
+    if (next === state.expiryAt && state.expiryTimer) {
+      return;
+    }
+
+    if (state.expiryTimer) {
+      timers.clearTimeout(state.expiryTimer);
+      state.expiryTimer = null;
+    }
+
+    state.expiryAt = next;
+
+    if (next !== null) {
+      state.expiryTimer = timers.setTimeout(() => {
+        state.expiryTimer = null;
+        state.expiryAt = null;
+        // eslint-disable-next-line no-use-before-define
+        emit(chatId);
+      }, Math.min(MAX_TIMER_MS, Math.max(0, next - now()) + 50));
+    }
+  };
 
   const emit = (chatId) => {
     const state = chats.get(chatId);
@@ -200,6 +284,7 @@ export const createL2ChatRuntime = (deps = {}) => {
       return;
     }
 
+    sweepExpired(chatId, state);
     const view = snapshot(state);
     state.listeners.forEach((listener) => {
       try {
@@ -209,6 +294,25 @@ export const createL2ChatRuntime = (deps = {}) => {
       }
     });
   };
+
+  const recordKeyEvent = (chatId, event) => {
+    if (!chatId || !event) {
+      return;
+    }
+
+    const state = chatState(chatId);
+    const type = event.type === 'trust-conflict' ? 'conflict' : 'changed';
+
+    if (state.keyAlert && state.keyAlert.type === 'conflict' && type !== 'conflict') {
+      return;
+    }
+
+    state.keyAlert = { deviceId: event.deviceId, type, userId: event.userId };
+    emit(chatId);
+  };
+
+  const isCleared = (state, seq) =>
+    Boolean(seq) && state.clearedThroughSeq !== null && BigInt(seq) <= BigInt(state.clearedThroughSeq);
 
   const scheduleReadReceipt = (chatId) => {
     const state = chatState(chatId);
@@ -240,6 +344,10 @@ export const createL2ChatRuntime = (deps = {}) => {
   const applyResource = async (chatId, messageId, resource) => {
     const state = chatState(chatId);
 
+    if (isCleared(state, resource.seq)) {
+      return;
+    }
+
     if (resource.kind === 'message') {
       const item = await opener.openStored({
         chatId,
@@ -251,6 +359,7 @@ export const createL2ChatRuntime = (deps = {}) => {
         state.timeline.upsert(item);
       } else {
         state.timeline.remove(messageId);
+        purgeFiles([messageId]);
       }
 
       return;
@@ -265,6 +374,7 @@ export const createL2ChatRuntime = (deps = {}) => {
 
     if (result.action === 'recall') {
       state.timeline.markRecalled(messageId, result.recalledAt);
+      purgeFiles([messageId]);
     } else if (result.action === 'unverified' && !state.timeline.get(messageId)) {
       state.timeline.upsert({
         createdAt: resource.createdAt,
@@ -291,6 +401,7 @@ export const createL2ChatRuntime = (deps = {}) => {
       if (isGone(error)) {
         // hidden, expired or no longer visible to this device
         chatState(chatId).timeline.remove(messageId);
+        purgeFiles([messageId]);
       } else if (error && error.code === 'INVALID_RESPONSE') {
         chatState(chatId).timeline.upsert({
           createdAt: now(),
@@ -348,7 +459,7 @@ export const createL2ChatRuntime = (deps = {}) => {
       let added = 0;
 
       items.forEach((item) => {
-        if (!item) {
+        if (!item || isCleared(state, item.seq)) {
           return;
         }
 
@@ -425,20 +536,32 @@ export const createL2ChatRuntime = (deps = {}) => {
 
     const own = await openOwnRecord(record);
 
-    if (!own || own.status === ITEM_STATUS.UNVERIFIED || own.type !== 'text') {
+    if (!own || own.status === ITEM_STATUS.UNVERIFIED) {
       return false;
     }
 
     const [identity, roster] = await Promise.all([getIdentity(), fetchRoster(record.chatId)]);
-    const envelope = buildTextEnvelope({
+    const options = {
+      attachment: own.attachment,
       chatId: record.chatId,
       clientSentAt: now(),
+      expiresAt: own.expiresAt === undefined ? null : own.expiresAt,
       identity,
       messageId,
       roster,
       senderCounter: await counter.next(),
       text: own.text,
-    });
+    };
+    let envelope;
+
+    if (own.type === 'text') {
+      envelope = buildTextEnvelope(options);
+    } else if (own.type === 'attachment' && own.attachment) {
+      // Same messageId, so the uploaded blob (AAD-bound to it) is reused as is.
+      envelope = buildAttachmentEnvelope(options);
+    } else {
+      return false;
+    }
     await outbox.enqueue({ envelope, replace: true });
 
     return true;
@@ -528,20 +651,35 @@ export const createL2ChatRuntime = (deps = {}) => {
     return null;
   };
 
-  const sendText = async (chatId, rawText) => {
+  const enqueueAndShow = async ({ chatId, envelope, item }) => {
+    const { outbox } = await getClients();
+    await outbox.enqueue({ envelope });
+
+    chatState(chatId).timeline.upsert({ ...item, seq: null, status: ITEM_STATUS.SENDING });
+    emit(chatId);
+
+    flushOutbox().catch(() => {
+      scheduleFlush(outboxRetryDelayMs({ attempts: 1 }));
+    });
+  };
+
+  /** @param {{ttlMs?:number|null}} [options] self-destruct after ttlMs (60 s .. 24 h) */
+  const sendText = async (chatId, rawText, { ttlMs = null } = {}) => {
     const text = typeof rawText === 'string' ? rawText.trim() : '';
 
     if (!text) {
       return null;
     }
 
-    const { counter, outbox } = await getClients();
+    const { counter } = await getClients();
     const [identity, roster] = await Promise.all([getIdentity(), fetchRoster(chatId)]);
     const messageId = randomUuid();
     const clientSentAt = now();
+    const expiresAt = expiresAtFor(ttlMs, clientSentAt);
     const envelope = buildTextEnvelope({
       chatId,
       clientSentAt,
+      expiresAt,
       identity,
       messageId,
       roster,
@@ -549,27 +687,246 @@ export const createL2ChatRuntime = (deps = {}) => {
       text,
     });
 
-    await outbox.enqueue({ envelope });
-
-    const state = chatState(chatId);
-    state.timeline.upsert({
-      clientSentAt,
-      createdAt: clientSentAt,
-      messageId,
-      senderDeviceId: identity.deviceId,
-      senderUserId: identity.userId,
-      seq: null,
-      status: ITEM_STATUS.SENDING,
-      text,
-      type: 'text',
-    });
-    emit(chatId);
-
-    flushOutbox().catch(() => {
-      scheduleFlush(outboxRetryDelayMs({ attempts: 1 }));
+    await enqueueAndShow({
+      chatId,
+      envelope,
+      item: {
+        attachment: null,
+        clientSentAt,
+        createdAt: clientSentAt,
+        expiresAt,
+        messageId,
+        senderDeviceId: identity.deviceId,
+        senderUserId: identity.userId,
+        text,
+        type: 'text',
+      },
     });
 
     return messageId;
+  };
+
+  /**
+   * One file per message: check -> encrypt -> reserve -> PUT -> encrypted attachment message.
+   * @param {{bytes:Uint8Array, filename:string, declaredMime?:string}} file
+   */
+  const sendAttachment = async (chatId, file, { ttlMs = null } = {}) => {
+    const { counter, filesApi } = await getClients();
+    const [identity, roster] = await Promise.all([getIdentity(), fetchRoster(chatId)]);
+    const messageId = randomUuid();
+    const attachment = await uploadAttachment({ chatId, file, filesApi, messageId });
+    const clientSentAt = now();
+    const expiresAt = expiresAtFor(ttlMs, clientSentAt);
+    const envelope = buildAttachmentEnvelope({
+      attachment,
+      chatId,
+      clientSentAt,
+      expiresAt,
+      identity,
+      messageId,
+      roster,
+      senderCounter: await counter.next(),
+    });
+
+    await attachmentCache.put(messageId, file.bytes, attachment).catch(() => null);
+    await enqueueAndShow({
+      chatId,
+      envelope,
+      item: {
+        attachment,
+        clientSentAt,
+        createdAt: clientSentAt,
+        expiresAt,
+        messageId,
+        senderDeviceId: identity.deviceId,
+        senderUserId: identity.userId,
+        text: '',
+        type: 'attachment',
+      },
+    });
+
+    return messageId;
+  };
+
+  /** Download, verify and decrypt the file of a verified attachment item (deduplicated). */
+  const openAttachment = async (chatId, messageId) => {
+    const cached = attachmentCache.get(messageId);
+
+    if (cached) {
+      return cached;
+    }
+
+    if (downloads.has(messageId)) {
+      return downloads.get(messageId);
+    }
+
+    const state = chatState(chatId);
+    const item = state.timeline.get(messageId);
+
+    if (
+      !item ||
+      !item.attachment ||
+      (item.status !== ITEM_STATUS.VERIFIED && item.status !== ITEM_STATUS.SENT)
+    ) {
+      throw runtimeError('ATTACHMENT_UNAVAILABLE', 'Attachment is not available');
+    }
+
+    const pending = (async () => {
+      const { filesApi } = await getClients();
+      const bytes = await downloadAttachment({
+        attachment: item.attachment,
+        chatId,
+        filesApi,
+        messageId,
+      });
+      const current = state.timeline.get(messageId);
+
+      if (!current || !current.attachment) {
+        // recalled, hidden or expired while downloading
+        throw runtimeError('ATTACHMENT_UNAVAILABLE', 'Attachment is not available');
+      }
+
+      return attachmentCache.put(messageId, bytes, item.attachment);
+    })().finally(() => downloads.delete(messageId));
+
+    downloads.set(messageId, pending);
+
+    return pending;
+  };
+
+  const recallOwnMessage = async (chatId, messageId) => {
+    const state = chatState(chatId);
+    const item = state.timeline.get(messageId);
+    const identity = await getIdentity();
+
+    if (!item || item.senderUserId !== identity.userId || !item.seq) {
+      throw runtimeError('RECALL_NOT_ALLOWED', 'Only your own sent messages can be recalled');
+    }
+
+    if (now() - (item.createdAt || item.clientSentAt || 0) > RECALL_WINDOW_MS) {
+      throw runtimeError('RECALL_WINDOW_EXPIRED', 'Recall window has passed');
+    }
+
+    const { messagesApi } = await getClients();
+    const control = createRecallControl({
+      actor: identity,
+      chatId,
+      controlId: randomUuid(),
+      issuedAt: now(),
+      messageId,
+    });
+    const response = await messagesApi.recallMessage({ chatId, control, messageId });
+    const receipt = response && response.data;
+
+    if (!receipt || receipt.messageId !== messageId) {
+      throw runtimeError('INVALID_RESPONSE', 'Unexpected recall receipt');
+    }
+
+    state.timeline.markRecalled(messageId, receipt.recalledAt);
+    purgeFiles([messageId]);
+    emit(chatId);
+  };
+
+  const hideForMe = async (chatId, messageId) => {
+    const state = chatState(chatId);
+    const item = state.timeline.get(messageId);
+
+    if (item && !item.seq) {
+      // eslint-disable-next-line no-use-before-define
+      await discardMessage(chatId, messageId);
+      purgeFiles([messageId]);
+
+      return;
+    }
+
+    const { messagesApi } = await getClients();
+
+    try {
+      await messagesApi.hideLocalMessage({ chatId, messageId });
+    } catch (error) {
+      if (!isGone(error)) {
+        throw error;
+      }
+    }
+
+    state.timeline.remove(messageId);
+    purgeFiles([messageId]);
+    emit(chatId);
+  };
+
+  const clearChatForMe = async (chatId) => {
+    const { messagesApi } = await getClients();
+    const response = await messagesApi.clearChat({ chatId });
+    const through = response && response.data && response.data.clearedThroughSeq;
+
+    if (typeof through !== 'string' || !/^[0-9]+$/.test(through)) {
+      throw runtimeError('INVALID_RESPONSE', 'Unexpected clear receipt');
+    }
+
+    const state = chatState(chatId);
+
+    if (state.clearedThroughSeq === null || BigInt(through) > BigInt(state.clearedThroughSeq)) {
+      state.clearedThroughSeq = through;
+    }
+
+    purgeFiles(state.timeline.clearThrough(through));
+    emit(chatId);
+
+    return through;
+  };
+
+  /** Search only what is already decrypted in memory; nothing is sent to the server. */
+  const searchChat = (chatId, query) => searchItems(chatState(chatId).timeline.list(), query);
+
+  /**
+   * Safety number of a direct chat (60 digits) plus every device fingerprint of the roster.
+   * Group chats (or > 3 devices per user) only get the per-device fingerprints.
+   */
+  const getSafetyInfo = async (chatId) => {
+    const state = chatState(chatId);
+    const roster = state.lastRoster || (await fetchRoster(chatId));
+    const identity = await getIdentity();
+    const byUser = new Map();
+
+    roster.devices.forEach((device) => {
+      if (!byUser.has(device.userId)) {
+        byUser.set(device.userId, []);
+      }
+
+      byUser.get(device.userId).push(device);
+    });
+
+    const devices = roster.devices.map((device) => ({
+      deviceId: device.deviceId,
+      fingerprint: formatFingerprint(device),
+      keyVersion: device.keyVersion,
+      mine: device.userId === identity.userId,
+      userId: device.userId,
+    }));
+    const peers = [...byUser.keys()].filter((userId) => userId !== identity.userId);
+    let number = null;
+
+    if (byUser.size === 2 && peers.length === 1) {
+      try {
+        number = safetyNumber(
+          { bundles: byUser.get(identity.userId), userId: identity.userId },
+          { bundles: byUser.get(peers[0]), userId: peers[0] }
+        );
+      } catch (error) {
+        number = null;
+      }
+    }
+
+    return { devices, keyAlert: state.keyAlert, number, peerUserId: peers.length === 1 ? peers[0] : null };
+  };
+
+  const acknowledgeKeyAlert = (chatId) => {
+    const state = chatState(chatId);
+
+    if (state.keyAlert && state.keyAlert.type !== 'conflict') {
+      state.keyAlert = null;
+      emit(chatId);
+    }
   };
 
   /** Failed / roster-changed message: try again (re-encrypting when the roster changed). */
@@ -594,7 +951,9 @@ export const createL2ChatRuntime = (deps = {}) => {
       await outbox.remove({ chatId, messageId });
       chatState(chatId).timeline.remove(messageId);
       emit(chatId);
-      await sendText(chatId, own.text);
+      await sendText(chatId, own.text, {
+        ttlMs: typeof own.expiresAt === 'number' ? own.expiresAt - now() : null,
+      });
 
       return;
     }
@@ -724,11 +1083,20 @@ export const createL2ChatRuntime = (deps = {}) => {
           state.readTimer = null;
         }
       },
+      acknowledgeKeyAlert: () => acknowledgeKeyAlert(chatId),
+      clearChat: () => clearChatForMe(chatId),
       discard: (messageId) => discardMessage(chatId, messageId),
+      getCachedAttachment: (messageId) => attachmentCache.get(messageId),
+      getSafetyInfo: () => getSafetyInfo(chatId),
+      hideForMe: (messageId) => hideForMe(chatId, messageId),
       loadOlder: () => loadOlder(chatId),
+      openAttachment: (messageId) => openAttachment(chatId, messageId),
       ready,
+      recall: (messageId) => recallOwnMessage(chatId, messageId),
       retry: (messageId) => retryMessage(chatId, messageId),
-      sendText: (text) => sendText(chatId, text),
+      search: (query) => searchChat(chatId, query),
+      sendAttachment: (file, options) => sendAttachment(chatId, file, options),
+      sendText: (text, options) => sendText(chatId, text, options),
     };
   };
 
@@ -756,23 +1124,37 @@ export const createL2ChatRuntime = (deps = {}) => {
         timers.clearTimeout(state.readTimer);
       }
 
+      if (state.expiryTimer) {
+        timers.clearTimeout(state.expiryTimer);
+      }
+
       state.timeline.clear();
     });
     chats.clear();
+    attachmentCache.purgeAll().catch(() => {});
   };
 
   return {
+    attachmentCache,
+    clearChat: clearChatForMe,
     flushOutbox,
     getMyUserId,
+    getSafetyInfo,
     handleInboxEvent,
+    hideForMe,
     keyDirectory,
     listChats,
     loadOlder,
+    openAttachment,
     openChat,
+    recallMessage: recallOwnMessage,
     retryMessage,
+    searchChat,
+    sendAttachment,
     sendText,
     start,
     stop,
+    sweepExpired: (chatId) => emit(chatId),
   };
 };
 
