@@ -1,7 +1,6 @@
 import PropTypes from 'prop-types';
-import React, { useState } from 'react';
+import React, { useState, useContext } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { updateProfile, createUserWithEmailAndPassword } from 'firebase/auth';
 import {
   Text,
   View,
@@ -13,17 +12,29 @@ import {
   TouchableOpacity,
 } from 'react-native';
 
-import { auth } from '../config/firebase';
 import backImage from '../assets/background.png';
 import { colors, spacing } from '../config/constants';
-import { createCurrentUserProfile } from '../services/userService';
+import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
+import {
+  EMAIL_MAX_LENGTH,
+  describeAuthError,
+  validateSignUpInput,
+  PASSWORD_MAX_LENGTH,
+  DISPLAY_NAME_MAX_LENGTH,
+} from '../platform/security/authInput';
 
 export default function SignUp({ navigation }) {
+  const { register } = useContext(AuthenticatedUserContext);
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   const onHandleSignup = async () => {
+    if (submitting) {
+      return;
+    }
+
     const trimmedEmail = email.trim();
     const trimmedUsername = username.trim();
 
@@ -32,13 +43,23 @@ export default function SignUp({ navigation }) {
       return;
     }
 
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+    const invalid = validateSignUpInput({
+      displayName: trimmedUsername,
+      email: trimmedEmail,
+      password,
+    });
+    if (invalid) {
+      Alert.alert('Signup failed', invalid);
+      return;
+    }
 
-      await updateProfile(cred.user, { displayName: trimmedUsername });
-      await createCurrentUserProfile(cred.user, trimmedUsername);
+    setSubmitting(true);
+    try {
+      await register({ displayName: trimmedUsername, email: trimmedEmail, password });
     } catch (error) {
-      Alert.alert('Signup failed', error.message);
+      Alert.alert('Signup failed', describeAuthError(error, 'register'));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -55,6 +76,7 @@ export default function SignUp({ navigation }) {
           keyboardType="name-phone-pad"
           textContentType="name"
           autoFocus
+          maxLength={DISPLAY_NAME_MAX_LENGTH}
           value={username}
           onChangeText={setUsername}
         />
@@ -64,20 +86,22 @@ export default function SignUp({ navigation }) {
           autoCapitalize="none"
           keyboardType="email-address"
           textContentType="emailAddress"
+          maxLength={EMAIL_MAX_LENGTH}
           value={email}
           onChangeText={setEmail}
         />
         <TextInput
           style={styles.input}
-          placeholder="Enter password"
+          placeholder="Enter password (12-128 characters)"
           autoCapitalize="none"
           autoCorrect={false}
           secureTextEntry
-          textContentType="password"
+          textContentType="newPassword"
+          maxLength={PASSWORD_MAX_LENGTH}
           value={password}
           onChangeText={setPassword}
         />
-        <TouchableOpacity style={styles.button} onPress={onHandleSignup}>
+        <TouchableOpacity style={styles.button} onPress={onHandleSignup} disabled={submitting}>
           <Text style={styles.buttonLabel}>Sign Up</Text>
         </TouchableOpacity>
         <View style={styles.footerRow}>

@@ -1,14 +1,15 @@
-import React from 'react';
+import React, { useContext } from 'react';
 import { Text, View, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import Cell from '../components/Cell';
-import { auth } from '../config/firebase';
 import { buildInitials } from '../utils/chat';
 import { colors, layout, spacing } from '../config/constants';
+import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
 
 const Profile = () => {
-  const initials = buildInitials(auth?.currentUser?.displayName || auth?.currentUser?.email || '');
+  const { user } = useContext(AuthenticatedUserContext);
+  const initials = buildInitials(user?.displayName || user?.email || '');
 
   return (
     <SafeAreaView style={styles.container}>
@@ -24,14 +25,14 @@ const Profile = () => {
             title="Name"
             icon="person-outline"
             iconColor="black"
-            subtitle={auth?.currentUser?.displayName || 'No name set'}
+            subtitle={user?.displayName || 'No name set'}
             showForwardIcon={false}
             style={styles.cellDivider}
           />
 
           <Cell
             title="Email"
-            subtitle={auth?.currentUser?.email}
+            subtitle={user?.email || 'No email'}
             icon="mail-outline"
             iconColor="black"
             showForwardIcon={false}
