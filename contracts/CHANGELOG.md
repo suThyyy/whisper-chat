@@ -1,5 +1,16 @@
 # Contract changelog
 
+## 1.4.0 — 2026-11-29
+
+Thay đổi response (minor), owner duyệt ngày 29/11/2026.
+
+- Thêm schema `MeProfile`: gồm đầy đủ 4 field của `UserProfile` (`id`, `displayName`, `about`, `createdAt`) cộng thêm field bắt buộc `globalRole` (`enum: [user, admin]`).
+- `GET /me` (`getMe`) và `PATCH /me` (`updateMe`) trả về `MeProfile`.
+- Lý do: ứng dụng cần biết `globalRole` của chính người dùng đang đăng nhập để hiển thị lối vào màn Admin trong Settings; server vẫn luôn kiểm tra quyền admin trực tiếp từ DB (`User.globalRole`) trên mọi route `/admin/*`, không tin trạng thái client hay JWT claim.
+- `UserProfile` (dùng cho người khác ở `/users`, `/friends`, `/friend-requests`, `/blocks`) giữ nguyên 4 field của 1.0.0, không lộ vai trò của người khác.
+- Thêm fixtures `me-profile.valid.json` và `me-profile.invalid-missing-role.json`, khai báo trong `tests/contracts/fixture-map.json`.
+- Không đổi `e2ee-envelope.schema.json`, không đổi Prisma schema.
+
 ## 1.3.0 — 2026-11-29
 
 Thay đổi chỉ thêm (minor), owner duyệt ngày 29/11/2026. Không đổi route, field hay phân quyền của bản 1.2.0.

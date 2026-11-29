@@ -10,6 +10,10 @@ import { signAuthProof, signDeviceBundle } from './authSigning';
 import { ApiError, createHttpClient } from '../../api/messagesApi';
 import { getSocketUrl, createAuthApi, getApiBaseUrl } from '../../api/authApi';
 import { randomUuid, setL2SessionProvider, clearL2SessionProvider } from '../../services/l2Session';
+import {
+  registerDevicePushToken,
+  unregisterDevicePushToken,
+} from '../../services/notificationService';
 
 export const AUTH_STATUS = {
   AUTHENTICATED: 'authenticated',
@@ -24,6 +28,23 @@ const SERVER_LOGOUT_TIMEOUT_MS = 5000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const normalizeEmail = (email) => String(email).trim().toLowerCase();
+
+const normalizeRole = (role) => {
+  if (typeof role !== 'string') {
+    return null;
+  }
+
+  const normalized = role.trim().toLowerCase();
+
+  return normalized === 'admin' || normalized === 'user' ? normalized : null;
+};
+
+const buildUser = ({ displayName, email, globalRole, userId }) => ({
+  displayName,
+  email,
+  ...(globalRole ? { globalRole } : {}),
+  uid: userId,
+});
 
 // The contract only says "integer"; values below 1e11 are epoch seconds, otherwise milliseconds.
 const toEpochMs = (value) => (value < 1e11 ? value * 1000 : value);
@@ -60,11 +81,18 @@ export const createAuthSession = ({
   fetchImpl,
   storage = createSecureStorage(),
   l2 = { clear: clearL2SessionProvider, set: setL2SessionProvider },
+  push = { register: registerDevicePushToken, unregister: unregisterDevicePushToken },
   now = Date.now,
   newDeviceId = randomUuid,
 } = {}) => {
   const listeners = new Set();
-  let snapshot = { pending: null, status: AUTH_STATUS.RESTORING, user: undefined };
+  let snapshot = {
+    deviceId: null,
+    pending: null,
+    sessionId: null,
+    status: AUTH_STATUS.RESTORING,
+    user: undefined,
+  };
   let access = null;
   let device = null;
   let l2Active = false;
@@ -82,7 +110,13 @@ export const createAuthSession = ({
     });
   };
 
-  const signedOutSnapshot = () => ({ pending: null, status: AUTH_STATUS.SIGNED_OUT, user: null });
+  const signedOutSnapshot = () => ({
+    deviceId: null,
+    pending: null,
+    sessionId: null,
+    status: AUTH_STATUS.SIGNED_OUT,
+    user: null,
+  });
 
   const toAccess = (tokens) => ({
     expiresAt: toEpochMs(tokens.accessExpiresAt),
@@ -213,6 +247,7 @@ export const createAuthSession = ({
     }
 
     access = toAccess(tokens);
+    bound.sessionId = tokens.sessionId;
 
     return access.token;
   };
@@ -252,6 +287,36 @@ export const createAuthSession = ({
     }
   };
 
+  const syncPushRegister = async (bound) => {
+    if (!push || typeof push.register !== 'function' || !bound) {
+      return;
+    }
+
+    try {
+      await withTimeout(
+        push.register({ deviceId: bound.deviceId, request: authorizedRequest }),
+        SERVER_LOGOUT_TIMEOUT_MS
+      );
+    } catch (error) {
+      // silent: push failure must never block authentication
+    }
+  };
+
+  const syncPushUnregister = async (bound) => {
+    if (!push || typeof push.unregister !== 'function' || !bound) {
+      return;
+    }
+
+    try {
+      await withTimeout(
+        push.unregister({ deviceId: bound.deviceId, request: http.request }),
+        SERVER_LOGOUT_TIMEOUT_MS
+      );
+    } catch (error) {
+      // silent: push cleanup must never block logout
+    }
+  };
+
   /* Tokens received: learn the account id (/me), persist secrets under it, attach the chat stack. */
   const completeSignIn = async ({ email, tokens, candidate }) => {
     if (tokens.deviceId !== candidate.deviceId) {
@@ -269,6 +334,8 @@ export const createAuthSession = ({
         throw invalidResponse();
       }
 
+      const globalRole = normalizeRole(profile.globalRole);
+
       ref = {
         deviceId: candidate.deviceId,
         keyVersion: candidate.keyVersion,
@@ -280,14 +347,26 @@ export const createAuthSession = ({
 
       const localKey = await storage.getOrCreateLocalRootKey(ref);
 
-      await storage.saveCurrent({ ...ref, displayName: profile.displayName, email });
+      await storage.saveCurrent({
+        ...ref,
+        displayName: profile.displayName,
+        email,
+      });
       await storage.saveDeviceIndex(email, ref);
 
       if (!candidate.userId) {
         await storage.deleteDeviceSecrets({ ...ref, userId: null });
       }
 
-      device = { ...ref, displayName: profile.displayName, email, keys: candidate.keys, localKey };
+      device = {
+        ...ref,
+        displayName: profile.displayName,
+        email,
+        globalRole,
+        keys: candidate.keys,
+        localKey,
+        sessionId: tokens.sessionId,
+      };
     } catch (error) {
       await revokeServerSession();
       access = null;
@@ -301,11 +380,14 @@ export const createAuthSession = ({
     }
 
     setSnapshot({
+      deviceId: device.deviceId,
       pending: null,
+      sessionId: device.sessionId,
       status: AUTH_STATUS.AUTHENTICATED,
-      user: { displayName: device.displayName, email, uid: device.userId },
+      user: buildUser(device),
     });
     activateL2(device);
+    await syncPushRegister(device);
 
     return { status: AUTH_STATUS.AUTHENTICATED };
   };
@@ -473,15 +555,45 @@ export const createAuthSession = ({
       }
 
       const localKey = await storage.getOrCreateLocalRootKey(ref);
+      const bound = {
+        ...ref,
+        displayName: current.displayName,
+        email: current.email,
+        globalRole: 'user',
+        keys,
+        localKey,
+        sessionId: null,
+      };
 
-      device = { ...ref, displayName: current.displayName, email: current.email, keys, localKey };
+      device = bound;
       await refreshTokens();
+
+      if (device !== bound) {
+        return snapshot;
+      }
+
+      try {
+        const profile = await api.me();
+
+        bound.displayName = profile.displayName;
+        bound.globalRole = normalizeRole(profile.globalRole) || 'user';
+      } catch (error) {
+        bound.globalRole = 'user';
+      }
+
+      if (device !== bound) {
+        return snapshot;
+      }
+
       setSnapshot({
+        deviceId: bound.deviceId,
         pending: null,
+        sessionId: bound.sessionId,
         status: AUTH_STATUS.AUTHENTICATED,
-        user: { displayName: device.displayName, email: device.email, uid: device.userId },
+        user: buildUser(bound),
       });
-      activateL2(device);
+      activateL2(bound);
+      await syncPushRegister(bound);
     } catch (error) {
       // Rejected refresh already ended the session; offline keeps the stored refresh token.
       device = null;
@@ -500,6 +612,51 @@ export const createAuthSession = ({
     return restoreInFlight;
   };
 
+  const reauthenticate = async (password) => {
+    const bound = device;
+
+    if (!bound) {
+      throw unauthenticated();
+    }
+
+    const challenge = await api.createChallenge('reauth');
+    const proof = signAuthProof({
+      challenge,
+      deviceId: bound.deviceId,
+      keys: bound.keys,
+      purpose: 'reauth',
+    });
+
+    return api.reauth({ password, proof });
+  };
+
+  const handleSessionRevoked = async (payload = {}) => {
+    const bound = device;
+
+    if (!bound) {
+      return false;
+    }
+
+    if (
+      payload &&
+      typeof payload.sessionId === 'string' &&
+      bound.sessionId &&
+      payload.sessionId !== bound.sessionId
+    ) {
+      return false;
+    }
+
+    if (payload && payload.reason === 'access_expired') {
+      await refreshTokens().catch(() => {});
+
+      return false;
+    }
+
+    await endSession(bound).catch(() => {});
+
+    return true;
+  };
+
   const logout = async () => {
     const bound = device;
 
@@ -509,6 +666,7 @@ export const createAuthSession = ({
       return;
     }
 
+    await syncPushUnregister(bound);
     await revokeServerSession();
     await endSession(bound);
   };
@@ -518,8 +676,10 @@ export const createAuthSession = ({
     dismissPending,
     getAccessToken,
     getSnapshot: () => snapshot,
+    handleSessionRevoked,
     login,
     logout,
+    reauthenticate,
     register,
     restore,
     subscribe: (listener) => {

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: WhisperChat Secure Gateway API
-  version: 1.3.0
+  version: 1.4.0
   description: Frozen P0 contract. Ciphertext only; unknown request fields are rejected.
 servers:
   - url: https://whisperchat.lan:8443/v1
@@ -100,7 +100,7 @@ paths:
       operationId: getMe
       x-rate-limit: {limit: 60, window: 60s, keys: [uid]}
       responses:
-        '200': {description: Current profile, content: {application/json: {schema: {$ref: '#/components/schemas/UserProfile'}}}}
+        '200': {description: Current profile, content: {application/json: {schema: {$ref: '#/components/schemas/MeProfile'}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
     patch:
       tags: [Profile]
@@ -108,7 +108,7 @@ paths:
       x-rate-limit: {limit: 10, window: 60s, keys: [uid]}
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ProfilePatch'}}}}
       responses:
-        '200': {description: Updated profile, content: {application/json: {schema: {$ref: '#/components/schemas/UserProfile'}}}}
+        '200': {description: Updated profile, content: {application/json: {schema: {$ref: '#/components/schemas/MeProfile'}}}}
         '400': {$ref: '#/components/responses/BadRequest'}
   /me/password:
     post:
@@ -709,6 +709,17 @@ components:
         displayName: {type: string, minLength: 1, maxLength: 100}
         about: {type: string, maxLength: 500}
         createdAt: {type: integer, minimum: 0}
+    MeProfile:
+      description: Current user's own profile (UserProfile fields plus globalRole). v1.4.0.
+      type: object
+      additionalProperties: false
+      required: [id, displayName, about, createdAt, globalRole]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        displayName: {type: string, minLength: 1, maxLength: 100}
+        about: {type: string, maxLength: 500}
+        createdAt: {type: integer, minimum: 0}
+        globalRole: {enum: [user, admin]}
     ProfilePatch:
       type: object
       additionalProperties: false

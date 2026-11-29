@@ -13,12 +13,17 @@ import type {
   DeviceKeyRecord,
   DeviceRecord,
   DeviceState,
+  DeviceSummary,
+  DisableUserResult,
+  GlobalRole,
   NewAccount,
   NewPendingDevice,
   NewRefreshToken,
   NewSession,
   RefreshLookup,
   RotateResult,
+  SessionSummary,
+  StoredAuditEvent,
   UserRecord
 } from './store.js';
 
@@ -30,7 +35,7 @@ class Rollback extends Error {
   }
 }
 
-const USER_COLUMNS = `"id"::text AS "id", "normalizedEmail", "passwordHash", "displayName", "about", "createdAt", "disabledAt", "deletedAt"`;
+const USER_COLUMNS = `"id"::text AS "id", "normalizedEmail", "passwordHash", "displayName", "about", "globalRole"::text AS "globalRole", "createdAt", "disabledAt", "deletedAt"`;
 
 interface DeviceRow {
   id: string;
@@ -250,6 +255,122 @@ export class PrismaAuthStore implements AuthStore {
     return this.insertChallengeWith(this.db, enrollment);
   }
 
+  async listUserDevices(userId: string): Promise<DeviceSummary[]> {
+    return this.db.$queryRawUnsafe<DeviceSummary[]>(
+      `SELECT "id"::text AS "id", "status"::text AS "status", "currentKeyVersion" AS "keyVersion",
+              "displayName", "enrolledAt", "revokedAt"
+         FROM "Device"
+        WHERE "userId" = $1::uuid
+        ORDER BY "enrolledAt" DESC, "id" ASC`,
+      userId
+    );
+  }
+
+  async listUserSessions(userId: string): Promise<SessionSummary[]> {
+    return this.db.$queryRawUnsafe<SessionSummary[]>(
+      `SELECT "id"::text AS "id", "deviceId"::text AS "deviceId", "active",
+              "createdAt", "expiresAt", "lastSeenAt"
+         FROM "Session"
+        WHERE "userId" = $1::uuid
+        ORDER BY "createdAt" DESC, "id" ASC`,
+      userId
+    );
+  }
+
+  async revokeOwnSession(userId: string, sessionId: string, reason: string, now: Date): Promise<boolean> {
+    return this.db.$transaction(async (tx) => {
+      const rows = await tx.$queryRawUnsafe<Array<{ userId: string; familyId: string }>>(
+        `SELECT "userId"::text AS "userId", "familyId"::text AS "familyId" FROM "Session" WHERE "id" = $1::uuid FOR UPDATE`,
+        sessionId
+      );
+      const row = rows[0];
+      if (!row || row.userId !== userId) return false;
+      await this.revokeFamilyWith(tx, sessionId, row.familyId, reason, now);
+      return true;
+    });
+  }
+
+  async revokeOwnDevice(
+    userId: string,
+    deviceId: string,
+    reason: string,
+    now: Date
+  ): Promise<{ found: boolean; revokedSessionIds: string[] }> {
+    return this.db.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe(`SELECT 1 FROM "User" WHERE "id" = $1::uuid FOR UPDATE`, userId);
+      const rows = await tx.$queryRawUnsafe<Array<{ userId: string; status: DeviceState }>>(
+        `SELECT "userId"::text AS "userId", "status"::text AS "status" FROM "Device" WHERE "id" = $1::uuid FOR UPDATE`,
+        deviceId
+      );
+      const device = rows[0];
+      if (!device || device.userId !== userId) return { found: false, revokedSessionIds: [] };
+      if (device.status !== 'REVOKED') {
+        await tx.$executeRawUnsafe(
+          `UPDATE "Device" SET "status" = 'REVOKED'::"DeviceStatus", "revokedAt" = $2::timestamp(3),
+                  "pushProvider" = NULL, "pushToken" = NULL
+            WHERE "id" = $1::uuid`,
+          deviceId,
+          ts(now)
+        );
+        await tx.$executeRawUnsafe(
+          `UPDATE "User" SET "deviceRosterVersion" = "deviceRosterVersion" + 1, "updatedAt" = $2::timestamp(3)
+            WHERE "id" = $1::uuid`,
+          userId,
+          ts(now)
+        );
+      }
+      await tx.$executeRawUnsafe(
+        `UPDATE "RefreshToken" SET "revokedAt" = $2::timestamp(3)
+          WHERE "sessionId" IN (SELECT "id" FROM "Session" WHERE "deviceId" = $1::uuid)
+            AND "revokedAt" IS NULL`,
+        deviceId,
+        ts(now)
+      );
+      const revoked = await tx.$queryRawUnsafe<Array<{ id: string }>>(
+        `UPDATE "Session" SET "active" = false, "revokedAt" = $2::timestamp(3), "revokeReason" = $3
+          WHERE "deviceId" = $1::uuid AND "active" = true
+          RETURNING "id"::text AS "id"`,
+        deviceId,
+        ts(now),
+        reason
+      );
+      return { found: true, revokedSessionIds: revoked.map((r) => r.id) };
+    });
+  }
+
+  async setDevicePushToken(
+    userId: string,
+    deviceId: string,
+    provider: string,
+    token: string
+  ): Promise<'ok' | 'not_found' | 'not_approved'> {
+    return this.db.$transaction(async (tx) => {
+      const rows = await tx.$queryRawUnsafe<Array<{ userId: string; status: DeviceState }>>(
+        `SELECT "userId"::text AS "userId", "status"::text AS "status" FROM "Device" WHERE "id" = $1::uuid FOR UPDATE`,
+        deviceId
+      );
+      const device = rows[0];
+      if (!device || device.userId !== userId) return 'not_found';
+      if (device.status !== 'APPROVED') return 'not_approved';
+      await tx.$executeRawUnsafe(
+        `UPDATE "Device" SET "pushProvider" = $2, "pushToken" = $3 WHERE "id" = $1::uuid`,
+        deviceId,
+        provider,
+        token
+      );
+      return 'ok';
+    });
+  }
+
+  async clearDevicePushToken(userId: string, deviceId: string): Promise<boolean> {
+    const changed = await this.db.$executeRawUnsafe(
+      `UPDATE "Device" SET "pushProvider" = NULL, "pushToken" = NULL WHERE "id" = $1::uuid AND "userId" = $2::uuid`,
+      deviceId,
+      userId
+    );
+    return changed === 1;
+  }
+
   async createSession(session: NewSession, now: Date): Promise<boolean> {
     return this.db.$transaction(async (tx) => {
       const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
@@ -365,6 +486,74 @@ export class PrismaAuthStore implements AuthStore {
       ts(now)
     );
     return rows.length === 1;
+  }
+
+  async listAuditEvents(
+    limit: number,
+    cursor: { ms: number; id: string } | null
+  ): Promise<{ items: StoredAuditEvent[]; nextCursor: string | null }> {
+    const rows = await this.db.$queryRawUnsafe<StoredAuditEvent[]>(
+      `SELECT "id"::text AS "id", "actorUserId"::text AS "actorUserId", "action",
+              "targetType", "targetId", "outcome"::text AS "outcome", "requestId", "createdAt"
+         FROM "AuditEvent"
+        WHERE ($1::timestamp(3) IS NULL OR ("createdAt", "id") < ($1::timestamp(3), $2::uuid))
+        ORDER BY "createdAt" DESC, "id" DESC
+        LIMIT $3::int`,
+      cursor ? new Date(cursor.ms).toISOString() : null,
+      cursor?.id ?? null,
+      limit + 1
+    );
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    return {
+      items,
+      nextCursor: rows.length > limit && last ? `${last.createdAt.getTime()}:${last.id}` : null
+    };
+  }
+
+  async disableUser(targetUserId: string, reason: string, now: Date, audit: AuditRecord): Promise<DisableUserResult> {
+    return this.db.$transaction(async (tx): Promise<DisableUserResult> => {
+      const locked = await tx.$queryRawUnsafe<
+        Array<{ id: string; globalRole: GlobalRole; disabledAt: Date | null; deletedAt: Date | null }>
+      >(
+        `SELECT "id"::text AS "id", "globalRole"::text AS "globalRole", "disabledAt", "deletedAt"
+           FROM "User"
+          WHERE "id" = $1::uuid
+             OR ("globalRole" = 'ADMIN'::"GlobalRole" AND "disabledAt" IS NULL AND "deletedAt" IS NULL)
+          ORDER BY "id"
+            FOR UPDATE`,
+        targetUserId
+      );
+      const target = locked.find((r) => r.id === targetUserId);
+      if (!target || target.deletedAt !== null) return { kind: 'not_found' };
+      const activeAdmins = locked.filter((r) => r.globalRole === 'ADMIN' && r.disabledAt === null && r.deletedAt === null);
+      if (target.globalRole === 'ADMIN' && target.disabledAt === null && activeAdmins.length <= 1) {
+        return { kind: 'sole_admin' };
+      }
+      await tx.$executeRawUnsafe(
+        `UPDATE "User" SET "disabledAt" = COALESCE("disabledAt", $2::timestamp(3)), "updatedAt" = $2::timestamp(3)
+          WHERE "id" = $1::uuid`,
+        targetUserId,
+        ts(now)
+      );
+      await tx.$executeRawUnsafe(
+        `UPDATE "RefreshToken" SET "revokedAt" = $2::timestamp(3)
+          WHERE "sessionId" IN (SELECT "id" FROM "Session" WHERE "userId" = $1::uuid)
+            AND "revokedAt" IS NULL`,
+        targetUserId,
+        ts(now)
+      );
+      const revoked = await tx.$queryRawUnsafe<Array<{ id: string }>>(
+        `UPDATE "Session" SET "active" = false, "revokedAt" = $2::timestamp(3), "revokeReason" = $3
+          WHERE "userId" = $1::uuid AND "active" = true
+          RETURNING "id"::text AS "id"`,
+        targetUserId,
+        ts(now),
+        reason
+      );
+      await this.auditWith(tx, audit);
+      return { kind: 'disabled', revokedSessionIds: revoked.map((r) => r.id) };
+    });
   }
 
   private async auditWith(db: SqlExecutor, e: AuditRecord): Promise<void> {
