@@ -106,4 +106,12 @@ export async function authRoutes(scope: FastifyInstance, deps: AuthRouteDeps): P
     await deps.service.logout(auth, request.id);
     return reply.status(204).send();
   });
+
+  scope.post('/auth/reauth', { bodyLimit: MAX_AUTH_BODY_BYTES }, async (request, reply) => {
+    const token = extractBearer(request);
+    const auth: AuthContext | null = token ? await deps.tokens.verifyAccessToken(token) : null;
+    if (!auth) throw authUnauthorized();
+    const result = await deps.service.reauth(auth, request.ip, request.id, request.body);
+    return reply.status(200).send(result);
+  });
 }

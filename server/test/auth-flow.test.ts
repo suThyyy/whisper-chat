@@ -129,7 +129,7 @@ describe('Auth endpoints, sessions, refresh rotation and /me', () => {
     });
     expect(dupRes.statusCode).toBe(409);
 
-    // GET /v1/me returns UserProfile without passwordHash or email.
+    // GET /v1/me returns MeProfile without passwordHash or email.
     const me = await gateway.app.inject({
       method: 'GET',
       url: '/v1/me',
@@ -137,9 +137,10 @@ describe('Auth endpoints, sessions, refresh rotation and /me', () => {
     });
     expect(me.statusCode).toBe(200);
     const meBody = me.json<Record<string, unknown>>();
-    expect(Object.keys(meBody).sort()).toEqual(['about', 'createdAt', 'displayName', 'id']);
+    expect(Object.keys(meBody).sort()).toEqual(['about', 'createdAt', 'displayName', 'globalRole', 'id']);
     expect(meBody.id).toBe(user1!.id);
     expect(meBody.displayName).toBe('Alice');
+    expect(meBody.globalRole).toBe('user');
     expect(meBody.passwordHash).toBeUndefined();
     expect(meBody.email).toBeUndefined();
     expect(meBody.normalizedEmail).toBeUndefined();

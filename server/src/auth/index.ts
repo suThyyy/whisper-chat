@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import { StoreDeviceKeyDirectory } from '../devices/index.js';
+import { DeviceSessionService, deviceSessionRoutes, StoreDeviceKeyDirectory } from '../devices/index.js';
+import type { ReauthVerifier } from '../groups/service.js';
 import { RateLimiter, type RateLimitStore } from '../rate-limit/index.js';
-import { SessionAccessTokenVerifier, type SessionDisconnector } from '../sessions/index.js';
+import { SessionAccessTokenVerifier, SessionReauthVerifier, type SessionDisconnector } from '../sessions/index.js';
 import { userRoutes } from '../users/index.js';
 import { AccessTokens, type JwtKeySet } from './jwt.js';
 import { PasswordHasher } from './password.js';
@@ -21,8 +22,10 @@ export interface RegisterAuthDeps {
 
 export interface AuthSlice {
   service: AuthService;
+  devices: DeviceSessionService;
   tokens: AccessTokens;
   verifier: SessionAccessTokenVerifier;
+  reauth: ReauthVerifier;
   deviceKeys: StoreDeviceKeyDirectory;
   limiter: RateLimiter;
 }
@@ -33,6 +36,7 @@ export function registerAuth(app: FastifyInstance, deps: RegisterAuthDeps): Auth
   const hasher = deps.hasher ?? new PasswordHasher();
   const limiter = new RateLimiter(deps.rateLimitStore, deps.hmacKey, now);
   const verifier = new SessionAccessTokenVerifier(tokens, deps.store, now);
+  const reauth = new SessionReauthVerifier(tokens, deps.store, now);
   const deviceKeys = new StoreDeviceKeyDirectory(deps.store);
   const service = new AuthService({
     store: deps.store,
@@ -42,11 +46,18 @@ export function registerAuth(app: FastifyInstance, deps: RegisterAuthDeps): Auth
     ...(deps.disconnector ? { disconnector: deps.disconnector } : {}),
     now
   });
+  const devices = new DeviceSessionService({
+    store: deps.store,
+    limiter,
+    ...(deps.disconnector ? { disconnector: deps.disconnector } : {}),
+    now
+  });
 
   void app.register(async (scope) => authRoutes(scope, { service, tokens: verifier }), { prefix: '/v1' });
   void app.register(async (scope) => userRoutes(scope, { service, tokens: verifier }), { prefix: '/v1' });
+  void app.register(async (scope) => deviceSessionRoutes(scope, { service: devices, tokens: verifier }), { prefix: '/v1' });
 
-  return { service, tokens, verifier, deviceKeys, limiter };
+  return { service, devices, tokens, verifier, reauth, deviceKeys, limiter };
 }
 
 export * from './errors.js';

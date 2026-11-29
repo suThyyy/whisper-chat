@@ -4,6 +4,7 @@
  * in-memory one mirrors it for route tests.
  */
 
+export type GlobalRole = 'USER' | 'ADMIN';
 export type DeviceState = 'PENDING' | 'APPROVED' | 'REVOKED';
 
 export interface UserRecord {
@@ -12,6 +13,7 @@ export interface UserRecord {
   passwordHash: string;
   displayName: string;
   about: string;
+  globalRole: GlobalRole;
   createdAt: Date;
   disabledAt: Date | null;
   deletedAt: Date | null;
@@ -32,6 +34,24 @@ export interface DeviceRecord {
   currentKeyVersion: number;
   /** Key of currentKeyVersion. */
   currentKey: DeviceKeyRecord | null;
+}
+
+export interface DeviceSummary {
+  id: string;
+  status: DeviceState;
+  keyVersion: number;
+  displayName: string;
+  enrolledAt: Date;
+  revokedAt: Date | null;
+}
+
+export interface SessionSummary {
+  id: string;
+  deviceId: string;
+  active: boolean;
+  createdAt: Date;
+  expiresAt: Date;
+  lastSeenAt: Date | null;
 }
 
 export interface ChallengeRecord {
@@ -98,6 +118,22 @@ export interface AuditRecord {
   metadata?: Record<string, string | number | boolean> | null;
 }
 
+export interface StoredAuditEvent {
+  id: string;
+  actorUserId: string | null;
+  action: string;
+  targetType: string | null;
+  targetId: string | null;
+  outcome: 'ALLOWED' | 'DENIED' | 'FAILED';
+  requestId: string;
+  createdAt: Date;
+}
+
+export type DisableUserResult =
+  | { kind: 'disabled'; revokedSessionIds: string[] }
+  | { kind: 'not_found' }
+  | { kind: 'sole_admin' };
+
 export interface AuthStore {
   insertChallenge(challenge: ChallengeRecord): Promise<void>;
   /** Marks the challenge used iff unused, unexpired and of `purpose`; returns its hash, else null. */
@@ -110,10 +146,24 @@ export interface AuthStore {
 
   getDevice(deviceId: string): Promise<DeviceRecord | null>;
   /** Exact (user, device, keyVersion), history included. */
-  getDeviceKey(userId: string, deviceId: string, keyVersion: number): Promise<{ key: DeviceKeyRecord; status: DeviceState; currentKeyVersion: number } | null>;
+  getDeviceKey(
+    userId: string,
+    deviceId: string,
+    keyVersion: number
+  ): Promise<{ key: DeviceKeyRecord; status: DeviceState; currentKeyVersion: number } | null>;
   createPendingDevice(device: NewPendingDevice, now: Date): Promise<'created' | 'device_taken'>;
   /** Re-issues the enrollment handle of a still-pending device. */
   renewEnrollment(enrollment: ChallengeRecord): Promise<void>;
+
+  listUserDevices(userId: string): Promise<DeviceSummary[]>;
+  listUserSessions(userId: string): Promise<SessionSummary[]>;
+  /** Atomically revokes an owned session and its refresh family. Returns false if missing or foreign. */
+  revokeOwnSession(userId: string, sessionId: string, reason: string, now: Date): Promise<boolean>;
+  /** Atomically revokes an owned device, bumps deviceRosterVersion and revokes all its sessions. */
+  revokeOwnDevice(userId: string, deviceId: string, reason: string, now: Date): Promise<{ found: boolean; revokedSessionIds: string[] }>;
+
+  setDevicePushToken(userId: string, deviceId: string, provider: string, token: string): Promise<'ok' | 'not_found' | 'not_approved'>;
+  clearDevicePushToken(userId: string, deviceId: string): Promise<boolean>;
 
   /** New session on an approved, non-revoked device of an enabled user. */
   createSession(session: NewSession, now: Date): Promise<boolean>;
@@ -126,6 +176,11 @@ export interface AuthStore {
   revokeSession(sessionId: string, reason: string, now: Date): Promise<void>;
   /** Session active and unexpired for (user, device), device approved, user enabled. */
   isSessionUsable(sessionId: string, userId: string, deviceId: string, now: Date): Promise<boolean>;
+
+  /** Admin: newest first, keyset paginated by (createdAt, id). */
+  listAuditEvents(limit: number, cursor: { ms: number; id: string } | null): Promise<{ items: StoredAuditEvent[]; nextCursor: string | null }>;
+  /** Admin: atomically disables a user (guarding the sole active admin) and revokes all sessions. */
+  disableUser(targetUserId: string, reason: string, now: Date, audit: AuditRecord): Promise<DisableUserResult>;
 
   audit(event: AuditRecord): Promise<void>;
 }

@@ -18,6 +18,8 @@
     "friend-requests-list.valid.json": { "schema": "openapi#/components/schemas/FriendRequestList", "schemaValid": true },
     "group-invites-list.valid.json": { "schema": "openapi#/components/schemas/GroupInviteList", "schemaValid": true },
     "group-members.valid.json": { "schema": "openapi#/components/schemas/GroupMembers", "schemaValid": true },
-    "group-members.invalid-role.json": { "schema": "openapi#/components/schemas/GroupMembers", "schemaValid": false, "why": "v1.3.0: role is a closed enum owner|admin|member" }
+    "group-members.invalid-role.json": { "schema": "openapi#/components/schemas/GroupMembers", "schemaValid": false, "why": "v1.3.0: role is a closed enum owner|admin|member" },
+    "me-profile.valid.json": { "schema": "openapi#/components/schemas/MeProfile", "schemaValid": true },
+    "me-profile.invalid-missing-role.json": { "schema": "openapi#/components/schemas/MeProfile", "schemaValid": false, "why": "v1.4.0: globalRole is required on MeProfile (enum user|admin)" }
   }
 }

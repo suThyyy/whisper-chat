@@ -49,6 +49,16 @@ export interface ValidatedRefreshRequest {
   proof: ValidatedDeviceProof;
 }
 
+export interface ValidatedReauthRequest {
+  password: string;
+  proof: ValidatedDeviceProof;
+}
+
+export interface ValidatedPushTokenRequest {
+  provider: 'expo' | 'fcm';
+  token: string;
+}
+
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }
@@ -186,4 +196,33 @@ export function validateRefreshRequest(body: unknown): ValidatedRefreshRequest {
   }
   const proof = validateDeviceProof(obj.proof);
   return { refreshToken: obj.refreshToken, proof };
+}
+
+export function validateReauthRequest(body: unknown): ValidatedReauthRequest {
+  const obj = expectObject(body, 'body');
+  assertExactKeys(obj, ['password', 'proof']);
+  if (typeof obj.password !== 'string') throw authBadRequest('BAD_REQUEST', 'Invalid password');
+  const len = passwordLength(obj.password);
+  if (len < 1 || len > PASSWORD_MAX_CHARS) {
+    throw authBadRequest('BAD_REQUEST', 'Invalid password');
+  }
+  const proof = validateDeviceProof(obj.proof);
+  return { password: obj.password, proof };
+}
+
+export function validatePushTokenRequest(body: unknown): ValidatedPushTokenRequest {
+  const obj = expectObject(body, 'body');
+  assertExactKeys(obj, ['provider', 'token']);
+  if (obj.provider !== 'expo' && obj.provider !== 'fcm') {
+    throw authBadRequest('BAD_REQUEST', 'provider must be expo or fcm');
+  }
+  if (
+    typeof obj.token !== 'string' ||
+    obj.token.length < 10 ||
+    obj.token.length > 4096 ||
+    CONTROL_CHAR_RE.test(obj.token)
+  ) {
+    throw authBadRequest('BAD_REQUEST', 'Invalid push token');
+  }
+  return { provider: obj.provider, token: obj.token };
 }

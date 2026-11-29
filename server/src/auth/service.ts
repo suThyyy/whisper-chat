@@ -19,6 +19,7 @@ import type { AuthStore, NewSession } from './store.js';
 import {
   validateChallengeRequest,
   validateLoginRequest,
+  validateReauthRequest,
   validateRefreshRequest,
   validateRegisterRequest,
   type ValidatedDeviceBundle,
@@ -54,11 +55,20 @@ export type LoginResult =
   | { status: 200; body: AuthTokensWire }
   | { status: 202; body: PendingEnrollmentWire };
 
+export interface ReauthWire {
+  reauthToken: string;
+  expiresAt: number;
+}
+
 export interface UserProfileWire {
   id: string;
   displayName: string;
   about: string;
   createdAt: number;
+}
+
+export interface MeProfileWire extends UserProfileWire {
+  globalRole: 'user' | 'admin';
 }
 
 export interface AuthServiceDeps {
@@ -432,7 +442,88 @@ export class AuthService {
     });
   }
 
-  async getMe(auth: AuthContext): Promise<UserProfileWire> {
+  async reauth(auth: AuthContext, ip: string, requestId: string, body: unknown): Promise<ReauthWire> {
+    await this.deps.limiter.consume([RULES.reauthSid, auth.sessionId]);
+    const input = validateReauthRequest(body);
+
+    const user = await this.deps.store.getUser(auth.userId);
+    if (!user || user.disabledAt !== null || user.deletedAt !== null) {
+      throw authUnauthorized();
+    }
+
+    await this.deps.limiter.assertNoLoginDelay(user.normalizedEmail);
+    await this.deps.limiter.consume([RULES.loginIp, ip], [RULES.loginEmail, user.normalizedEmail]);
+
+    const passwordOk = await this.deps.hasher.verify(user.passwordHash, input.password);
+    if (!passwordOk) {
+      await this.deps.limiter.loginFailed(user.normalizedEmail);
+      await this.deps.store.audit({
+        action: 'auth.reauth',
+        outcome: 'FAILED',
+        requestId,
+        actorUserId: auth.userId,
+        actorSessionId: auth.sessionId,
+        targetType: 'session',
+        targetId: auth.sessionId,
+        metadata: sanitizeAuditMetadata({ reason: 'credentials' })
+      });
+      throw authUnauthorized('Invalid credentials');
+    }
+
+    const device = await this.deps.store.getDevice(auth.deviceId);
+    if (!device || device.userId !== auth.userId || device.status !== 'APPROVED' || !device.currentKey) {
+      throw authUnauthorized();
+    }
+
+    const now = this.now();
+    const proofOk = await this.consumeAndVerifyProof(
+      input.proof,
+      'reauth',
+      device.id,
+      device.currentKey.ed25519Public,
+      now
+    );
+    if (!proofOk) {
+      await this.deps.limiter.loginFailed(user.normalizedEmail);
+      await this.deps.store.audit({
+        action: 'auth.reauth',
+        outcome: 'FAILED',
+        requestId,
+        actorUserId: auth.userId,
+        actorSessionId: auth.sessionId,
+        targetType: 'session',
+        targetId: auth.sessionId,
+        metadata: sanitizeAuditMetadata({ reason: 'proof' })
+      });
+      throw authUnauthorized('Invalid credentials');
+    }
+
+    const stillUsable = await this.deps.store.isSessionUsable(auth.sessionId, auth.userId, auth.deviceId, now);
+    if (!stillUsable) {
+      throw authUnauthorized();
+    }
+
+    await this.deps.limiter.loginSucceeded(user.normalizedEmail);
+    const issued = await this.deps.tokens.issueReauth({
+      userId: auth.userId,
+      sessionId: auth.sessionId,
+      deviceId: auth.deviceId
+    });
+
+    await this.deps.store.audit({
+      action: 'auth.reauth',
+      outcome: 'ALLOWED',
+      requestId,
+      actorUserId: auth.userId,
+      actorSessionId: auth.sessionId,
+      targetType: 'session',
+      targetId: auth.sessionId
+    });
+
+    return { reauthToken: issued.token, expiresAt: issued.expiresAtMs };
+  }
+
+  async getMe(auth: AuthContext): Promise<MeProfileWire> {
     await this.deps.limiter.consume([RULES.meUid, auth.userId]);
     const user = await this.deps.store.getUser(auth.userId);
     if (!user || user.disabledAt !== null || user.deletedAt !== null) {
@@ -442,7 +533,8 @@ export class AuthService {
       id: user.id,
       displayName: user.displayName,
       about: user.about,
-      createdAt: user.createdAt.getTime()
+      createdAt: user.createdAt.getTime(),
+      globalRole: user.globalRole === 'ADMIN' ? 'admin' : 'user'
     };
   }
 

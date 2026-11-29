@@ -2,7 +2,7 @@
 
 Người làm giúp: suThyy — ngày 29/11/2026
 
-> Tài liệu này tổng hợp toàn bộ phần nền Lát 1 (đăng ký, đăng nhập, JWT ES256, refresh token xoay vòng, Argon2id, rate limit trên PostgreSQL, xác thực Socket.IO và lưu bí mật trong SecureStore) đã được triển khai giúp để Hải nắm chắc cơ chế, tự chạy/demo và tự tin trả lời câu hỏi của giảng viên, đồng thời liệt kê rõ những hạng mục còn lại Hải cần hoàn thiện tiếp.
+> Tài liệu này tổng hợp toàn bộ phần nền Lát 1 (đợt 1: đăng ký, đăng nhập, JWT ES256, refresh token xoay vòng, Argon2id, rate limit trên PostgreSQL, xác thực Socket.IO, lưu bí mật trong SecureStore; và đợt 2: `POST /auth/reauth`, quản lý/thu hồi thiết bị & phiên ngắt socket ≤1s, khóa sinh trắc fail-closed + che nền, tắt sao lưu `allowBackup=false`, script Demo a & Demo e) đã được triển khai giúp để Hải nắm chắc cơ chế, tự chạy/demo và tự tin trả lời câu hỏi của giảng viên, đồng thời liệt kê rõ những hạng mục còn lại Hải cần hoàn thiện tiếp.
 
 ---
 
@@ -14,6 +14,50 @@ Người làm giúp: suThyy — ngày 29/11/2026
 | **T-06** (phần Rate Limit & Audit sanitize) | **S9 Rate Limiting** token bucket lưu bền vững trên PostgreSQL (`RateBucket`), khóa băm `HMAC-SHA256` (không lưu IP/email rõ), trễ lũy tiến `1/2/4/8/16/30s` khi đăng nhập sai, trả `429` + `Retry-After`, không khóa vĩnh viễn tài khoản; lọc trường nhạy cảm trước khi ghi `AuditEvent` | `server/src/rate-limit/limiter.ts`, `prisma-store.ts`, `memory-store.ts`, `index.ts`<br>`server/src/audit/index.ts` | `cd server && npx vitest run test/limits-rate.test.ts`<br>Postgres thật: `cd server && npx vitest run test/auth-store.pg.test.ts` |
 | **T-08** (phần Auth Client) & một phần **T-07** (SecureStore + UI Auth) | Gọi API auth gateway (bỏ Firebase khỏi đăng ký/đăng nhập/phiên); ký `deviceBundle` & `authProof` bằng Ed25519; **một phần S6** (lưu khóa riêng thiết bị, refresh token, 32-byte local root key trong `expo-secure-store`, access token chỉ ở RAM, không ghi bí mật vào `AsyncStorage`); single-flight refresh + tự thử lại 1 lần khi `401`; khôi phục phiên lúc mở app; gắn/gỡ Lát 2 qua `setL2SessionProvider` / `clearL2SessionProvider`; màn hình `Login` (có thông báo chờ duyệt `202`), `SignUp`, `Account` (Logout thật), `Profile` (đọc từ context) | `src/api/authApi.js`<br>`src/platform/security/authSigning.js`, `secureStorage.js`, `authSession.js`, `authInput.js`<br>`src/contexts/AuthenticatedUserContext.js`<br>`src/screens/Login.js`, `SignUp.js`, `Account.js`, `Profile.js`<br>`app.config.js` (thêm plugin `expo-secure-store`) | `npx jest --runInBand tests/client/auth`<br>(4 bộ: `auth-api`, `auth-session`, `auth-screens`, `auth-signing`) |
 | Một phần **T-09** (Kiểm thử auth/session/limits) | Vector ký dùng chung `server/test/fixtures/auth-signing.vector.json`; bộ test đơn vị, tích hợp route, race condition trên PostgreSQL thật, socket handshake và test phía client | `server/test/auth-crypto.test.ts`, `auth-flow.test.ts`, `auth-store.pg.test.ts`, `limits-rate.test.ts`, `socket-auth.test.ts`, `auth-helpers.ts`<br>`tests/client/auth-api.test.js`, `auth-session.test.js`, `auth-screens.test.js`, `auth-signing.test.js`, `auth-gateway.js` | `cd server && npm test`<br>`npx jest --runInBand tests/client/auth` |
+
+---
+
+## Đợt 2 — đã làm giúp thêm (29/11/2026)
+
+| Việc | Cơ chế / Demo | File chính | Lệnh test / demo |
+|---|---|---|---|
+| **Xác thực lại (`POST /v1/auth/reauth`)** | Nền cho thao tác nhạy cảm (H5, H8, Q6, chuyển chủ/giải tán nhóm): yêu cầu mật khẩu + `proof` Ed25519 (`purpose: "reauth"`), áp rate limit & login delay, không mở phiên mới, cấp ES256 `reauthToken` hạn **5 phút** (`aud: "whisperchat-reauth"`) ràng buộc đúng `userId`/`sessionId`/`deviceId`; nối `SessionReauthVerifier` vào server và `reauthenticate(password)` trên app | `server/src/auth/routes.ts`, `service.ts`, `jwt.ts`<br>`server/src/sessions/verifier.ts`<br>`server/src/app.ts`<br>`src/api/authApi.js`, `src/platform/security/authSession.js`, `src/contexts/AuthenticatedUserContext.js` | `cd server && npx vitest run test/p2-reauth.test.ts` |
+| **Quản lý & thu hồi Thiết bị / Phiên + ngắt socket ≤1s** | **F8 / H5 (phần xem & thu hồi)**: `GET /v1/devices`, `GET /v1/sessions`, `DELETE /v1/sessions/:sessionId`, `DELETE /v1/devices/:deviceId`; thu hồi phiên/thiết bị lập tức phát `session.revoked` & ngắt mọi socket qua `SessionSocketRegistry` (≤1s, có sweep dự phòng 5s); màn **Thiết bị & Phiên** (`Settings → Devices & Sessions`); app lắng nghe `session.revoked` để tự đăng xuất | `server/src/devices/routes.ts`, `service.ts`, `index.ts`<br>`server/src/sessions/socket-registry.ts`<br>`src/api/devicesApi.js`, `src/screens/Devices.js`, `src/screens/Settings.js`, `src/App.js`<br>`src/contexts/AuthenticatedUserContext.js`, `src/platform/security/authSession.js`, `src/realtime/socketClient.js` | `cd server && npx vitest run test/p2-sessions-devices.test.ts`<br>`npx jest --runInBand tests/client/p2-devices-presence.test.js` |
+| **Khóa sinh trắc fail-closed + che nền** | **S7 / H6**: khóa lúc mở app (cold start) hoặc khi trở lại từ nền `>30s` (`LOCK_TIMEOUT_MS = 30000`); phủ màn che `PrivacyCover` ngay khi vào `background`/`inactive`; bấm Hủy / lỗi / máy chưa bật sinh trắc đều **fail-closed** (ở lại `LockScreen`, không lộ chat) | `src/platform/security/biometricGate.js`<br>`src/contexts/BiometricLockContext.js`<br>`src/screens/LockScreen.js`<br>`src/App.js` (`LockStack`, `PrivacyCover`) | `npx jest --runInBand tests/client/p2-lock.test.js` |
+| **Hoàn thiện Demo a (Brute-force) & Demo e (Refresh Reuse)** | **H3 (Demo a)** & **H4 (Demo e)**: có đủ `--self-test` (chạy in-process không cần Docker) và `--demo-only` (chạy gateway HTTPS qua guard, tự redact báo cáo) | `security-demo/a-bruteforce/run.js`, `self-test.mjs`, `README.md`<br>`security-demo/e-refresh-reuse/run.js`, `self-test.mjs`, `README.md` | `node security-demo/a-bruteforce/run.js --self-test`<br>`node security-demo/e-refresh-reuse/run.js --self-test` |
+| **Tắt sao lưu Android (`allowBackup=false`)** | **A2 / H7 (phần backup)**: Expo config plugin đặt `android:allowBackup="false"` (`tools:replace="android:allowBackup"`), sinh `res/xml/data_extraction_rules.xml` (API 31+) và `res/xml/backup_rules.xml` (API ≤ 30) loại trừ toàn bộ 5 domain dữ liệu | `plugins/withAndroidHardening.js`<br>`app.config.js`<br>`docs/security/manifest-checklist.md` | Kiểm tra sau prebuild: `npx expo prebuild --platform android --clean --no-install` (chi tiết trong `docs/security/manifest-checklist.md`) |
+| **Smoke test auth trên stack thật** | Xác minh đăng ký 2 tài khoản, đăng nhập thiết bị đã duyệt và `GET /v1/me` thật qua Docker Compose (Caddy TLS 1.2/1.3 → Gateway → PostgreSQL) | `scripts/smoke-auth.mjs`<br>`docs/plan/p2-stack-smoke.md` | `$env:NODE_EXTRA_CA_CERTS="infra/public/ca.crt"; node server/node_modules/tsx/dist/cli.mjs scripts/smoke-auth.mjs --base-url=https://localhost:8443/v1` |
+
+### Giải thích nhanh cơ chế mới & cách demo (H3, H4, H5, H6, H7 phần `allowBackup`)
+
+- **Xác thực lại (`POST /v1/auth/reauth`)**: khi người dùng thực hiện thao tác nhạy cảm, app gọi `authSession.reauthenticate(password)` → xin challenge `purpose: "reauth"`, ký `proof` bằng khóa Ed25519 của thiết bị rồi gửi mật khẩu + `proof` kèm Bearer token hiện tại. Server kiểm tra mật khẩu (Argon2id), áp đúng limiter đăng nhập + độ trễ lũy tiến, kiểm `proof`, và cấp `reauthToken` ES256 sống tối đa **5 phút** (`aud = "whisperchat-reauth"`, gắn `sub`/`sid`/`did`) mà không tạo phiên mới. `SessionReauthVerifier` đối chiếu chữ ký, hạn dùng, khớp phiên/thiết bị và phiên còn sống trong DB.
+- **Demo H3 (Demo a — Brute-force & Rate Limit, S9)**:
+  - Chạy nhanh không cần Docker: `node security-demo/a-bruteforce/run.js --self-test` (kiểm 6 assertion: `401` chung không lộ email, trễ lũy tiến `1/2/4/8/16s` + `429 Retry-After`, ngưỡng `5/15p/HMAC(email)` và `10/10p/IP`, mô phỏng restart giữ nguyên bucket, hết cửa sổ đăng nhập đúng trả `200`).
+  - Chạy vào gateway thật qua guard:
+    ```powershell
+    $env:NODE_EXTRA_CA_CERTS = "infra/public/ca.crt"
+    node security-demo/a-bruteforce/run.js --demo-only --base-url=https://whisperchat.lan:8443/v1 --email=an@demo.local
+    ```
+- **Demo H4 (Demo e — Refresh Token Rotation & Reuse Detection, S4)**:
+  - Chạy nhanh không cần Docker: `node security-demo/e-refresh-reuse/run.js --self-test` (kiểm 5 assertion: xoay `R1 → R2` trả `200`, phát lại `R1` trả `401` + thu hồi cả family + ghi audit `auth.refresh_reuse` + ngắt socket S1 trong `≤ 1s`, `A1`/`A2`/`R2` đều bị chặn `401`, phiên S2 độc lập vẫn trả `200`).
+  - Chạy vào gateway thật qua guard:
+    ```powershell
+    $env:NODE_EXTRA_CA_CERTS = "infra/public/ca.crt"
+    $env:WC_DEMO_PASSWORD = "Demo-Only-Password-2026!"
+    node security-demo/e-refresh-reuse/run.js --demo-only --base-url=https://whisperchat.lan:8443/v1 --email=demo-e-user@demo.local
+    ```
+- **Demo H5 (Thiết bị & phiên — phần danh sách & thu hồi, F8)**:
+  - Trên app vào **Settings → Devices & Sessions** (`src/screens/Devices.js`): màn hình tải đồng thời `GET /v1/devices` và `GET /v1/sessions`, gắn nhãn `(Thiết bị hiện tại)` / `(Phiên hiện tại)`.
+  - Bấm **Thu hồi phiên** (`DELETE /v1/sessions/:sessionId`) hoặc **Thu hồi** thiết bị (`DELETE /v1/devices/:deviceId`): server đánh dấu thu hồi trong DB (thu hồi thiết bị sẽ vô hiệu hóa toàn bộ phiên của thiết bị đó và tăng `deviceRosterVersion`), ghi `AuditEvent` (`session.revoke` / `device.revoke`), và gọi `SessionSocketRegistry` phát sự kiện `session.revoked` kèm `socket.disconnect(true)` trong `≤ 1s` (cộng thêm vòng sweep dự phòng mỗi `5s` ở `app.ts`).
+  - Ở máy bị thu hồi, `AuthenticatedUserContext` nhận sự kiện `session.revoked` từ `socketClient.js` → gọi `authSession.handleSessionRevoked` → xóa `refreshToken`/`wc.current`, gỡ tầng chat Lát 2 và đưa ngay về màn `Login` (riêng `reason === 'access_expired'` thì tự gọi refresh token thay vì đăng xuất).
+  - *Lưu ý H5*: phần **duyệt thiết bị mới bằng thiết bị cũ** (`POST /v1/devices/:id/approve`) vẫn nằm ở mục 6 bên dưới để Hải làm nốt.
+- **Demo H6 (Khóa sinh trắc học fail-closed & che nền, S7)**:
+  - `createBiometricGate` trong `src/platform/security/biometricGate.js` theo dõi `AppState`: ngay khi app chuyển sang `background` hoặc `inactive`, `BiometricLockContext` bật `covered = true` để `App.js` phủ `PrivacyCover` che toàn bộ màn hình chat.
+  - Khi quay lại `active` sau `> 30 giây` (hoặc mở app lại lúc đã có phiên lưu sẵn), gate đặt `locked = true` và `RootNavigator` chuyển sang `LockStack` (`LockScreen.js`), tự gọi `LocalAuthentication.authenticateAsync`.
+  - Nếu người dùng bấm **Hủy**, xác thực sai, hoặc thiết bị không có/chưa đăng ký sinh trắc học (`BIOMETRIC_ERROR.CANCELLED` / `FAILED` / `UNAVAILABLE`), gate giữ nguyên `locked = true` (**fail-closed**), chỉ cho **Mở khóa bằng sinh trắc** lại hoặc **Đăng xuất**.
+- **Demo H7 (phần `allowBackup=false`, A2)**:
+  - `plugins/withAndroidHardening.js` (đã đăng ký trong `app.config.js`) tự động gắn `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"`, `android:fullBackupContent="@xml/backup_rules"` vào `<application>` và sinh 2 file XML loại trừ toàn bộ `root`, `file`, `database`, `sharedpref`, `external`.
+  - Cách chứng minh khi build APK: sau `npx expo prebuild --platform android --clean --no-install` và build APK, soi merged manifest và chạy `adb backup -f backup.ab com.whisperchat.app` để chỉ ra Android từ chối sao lưu dữ liệu ứng dụng. Phần kiểm tra Keystore & `adb shell` dump (Demo g) vẫn ở mục 6.
 
 ---
 
@@ -393,9 +437,17 @@ curl --cacert infra/public/ca.crt https://localhost:8443/v1/health
 
 ### H3 — Brute-force & Rate Limit bền vững (S9 — Demo a)
 
-> **Lưu ý quan trọng**: `security-demo/a-bruteforce/run.js` hiện **chỉ là khung skeleton** (ném lỗi `notImplemented('scenario a pending T-21')`), **chưa có script demo tự động** — đây là một mục **còn lại Hải cần viết** (xem mục 6).
+> **Cập nhật Đợt 2:** Script tự động `security-demo/a-bruteforce/run.js` đã hoàn thiện cả 2 chế độ `--self-test` và `--demo-only` (xem mục **Đợt 2** ở trên và `security-demo/a-bruteforce/README.md`):
+> ```powershell
+> # Chạy tự kiểm chứng in-process (không cần Docker)
+> node security-demo/a-bruteforce/run.js --self-test
+>
+> # Chạy vào gateway HTTPS thật qua guard
+> $env:NODE_EXTRA_CA_CERTS = "infra/public/ca.crt"
+> node security-demo/a-bruteforce/run.js --demo-only --base-url=https://whisperchat.lan:8443/v1 --email=an@demo.local
+> ```
 
-**Cách demo thủ công hiện tại bằng `curl` + `psql` (và chạy kiểm chứng tự động bằng Vitest)**:
+**Cách demo bổ sung trực quan bằng `curl` + `psql` (soi trực tiếp bảng `RateBucket` và chứng minh restart container)**:
 
 1. **Chứng minh token bucket + `429 Retry-After` + bền vững qua restart bằng `curl`** (dùng `POST /v1/auth/challenge`, hạn mức `20/phút/IP`):
    ```powershell
@@ -421,18 +473,23 @@ curl --cacert infra/public/ca.crt https://localhost:8443/v1/health
    ```
    Vẫn trả **`429`** ngay sau khi khởi động lại!
 4. **Chứng minh nhánh login sai (`10/10phút/IP`, `5/15phút/HMAC(email)`, trễ lũy tiến `1/2/4/8/16/30s`, tự hồi phục)**:
-   - Vì `/v1/auth/login` yêu cầu `deviceBundle` + `proof` ký Ed25519 hợp lệ cho từng lần thử (hoặc chỉ cần body hợp lệ cấu trúc), trước khi viết xong `security-demo/a-bruteforce/run.js` có thể chạy trực tiếp test thật đã có:
-     ```powershell
-     cd server
-     npx vitest run test/limits-rate.test.ts
-     ```
+   - Chạy trực tiếp `node security-demo/a-bruteforce/run.js --self-test` hoặc bộ test `cd server && npx vitest run test/limits-rate.test.ts`.
    - Hoặc thử gõ sai mật khẩu liên tiếp ngay trên màn hình `Login` của app để giảng viên thấy thông báo `"Too many attempts. Try again in X seconds."` tăng dần, rồi sau cửa sổ vẫn đăng nhập lại bình thường.
 
 ### H4 — Refresh Token Rotation & Reuse Detection (S4 — Demo e)
 
-> **Lưu ý quan trọng**: `security-demo/e-refresh-reuse/run.js` hiện **chỉ là khung skeleton** (ném lỗi `notImplemented('scenario e pending T-21')`), **chưa có script demo tự động** — đây là mục **còn lại Hải cần viết** (xem mục 6).
+> **Cập nhật Đợt 2:** Script tự động `security-demo/e-refresh-reuse/run.js` đã hoàn thiện cả 2 chế độ `--self-test` và `--demo-only` (xem mục **Đợt 2** ở trên và `security-demo/e-refresh-reuse/README.md`):
+> ```powershell
+> # Chạy tự kiểm chứng in-process (không cần Docker)
+> node security-demo/e-refresh-reuse/run.js --self-test
+>
+> # Chạy vào gateway HTTPS thật qua guard
+> $env:NODE_EXTRA_CA_CERTS = "infra/public/ca.crt"
+> $env:WC_DEMO_PASSWORD = "Demo-Only-Password-2026!"
+> node security-demo/e-refresh-reuse/run.js --demo-only --base-url=https://whisperchat.lan:8443/v1 --email=demo-e-user@demo.local
+> ```
 
-**Cách demo thủ công bằng `curl` (kết hợp ký `proof` bằng `node` ngắn gọn)**:
+**Cách demo bổ sung từng bước bằng `curl` + `psql` (nếu giảng viên muốn soi từng bản ghi trong DB)**:
 
 1. **Chuẩn bị 2 phiên S1 (`A1`, `R1`) và S2 (`A2_s2`, `R2_s2`)** của cùng 1 user (có thể kết nối thêm 1 client Socket.IO bằng `A1`).
 2. **Xoay vòng hợp lệ `R1 → R2`**:
@@ -470,7 +527,7 @@ curl --cacert infra/public/ca.crt https://localhost:8443/v1/health
      -c 'SELECT action, outcome, "actorSessionId", metadata, "createdAt" FROM "AuditEvent" ORDER BY "createdAt" DESC LIMIT 5;'
    ```
    Chỉ ra phiên S1 có `active = false`, `revokeReason = 'refresh_reuse'` và bảng `AuditEvent` ghi `auth.refresh_reuse` / `DENIED`.
-6. Trong lúc chưa xong script `e-refresh-reuse/run.js`, có thể chạy thêm kiểm thử tự động chứng minh cả race condition song song lẫn ngắt socket:
+6. Ngoài script `security-demo/e-refresh-reuse/run.js`, có thể chạy thêm kiểm thử tự động chứng minh cả race condition song song lẫn ngắt socket:
    ```powershell
    cd server
    npx vitest run test/auth-flow.test.ts test/socket-auth.test.ts
@@ -529,26 +586,35 @@ curl --cacert infra/public/ca.crt https://localhost:8443/v1/health
 
 ## 6. CÒN LẠI — Hải phải làm
 
+> **Các mục đã xong ở Đợt 2 (đã gạch khỏi danh sách còn lại):**
+> - ~~Danh sách & thu hồi thiết bị / phiên + ngắt socket ≤1s (`GET/DELETE /v1/devices`, `/v1/sessions`, `Devices.js`, tự đăng xuất khi `session.revoked`)~~
+> - ~~Xác thực lại `POST /v1/auth/reauth` (hạn 5 phút, `SessionReauthVerifier`, `reauthenticate`)~~
+> - ~~Khóa sinh trắc học fail-closed & che nội dung khi vào nền (`biometricGate.js`, `BiometricLockContext.js`, `LockScreen.js`, `PrivacyCover`)~~ *(lưu ý: hành vi thực tế của `BiometricPrompt` & khóa Keystore `requireAuthentication` khi đổi vân tay vẫn cần kiểm tra trên thiết bị thật ở mục 5 bên dưới)*
+> - ~~Tắt sao lưu Android (`allowBackup=false`, `dataExtractionRules`, `fullBackupContent`) qua `plugins/withAndroidHardening.js`~~
+> - ~~Script Demo a (`security-demo/a-bruteforce/run.js`) & Demo e (`security-demo/e-refresh-reuse/run.js`) có `--self-test` và `--demo-only`~~
+
+**Những việc thật sự còn lại Hải cần hoàn thiện:**
+
 | # | Hạng mục (mã demo/cơ chế) | Hiện trạng | Hướng triển khai & gợi ý file |
 |---|---|---|---|
-| 1 | **Duyệt thiết bị mới bằng thiết bị cũ** (F8, H5) | `POST /v1/auth/login` đã tạo device `PENDING` + trả `202`; màn `Login.js` đã hiện thông báo chờ duyệt | Thêm API server `POST /v1/devices/:id/approve` (kiểm chữ ký từ thiết bị cũ đang `APPROVED` + recent reauth + giới hạn tối đa **3 thiết bị `APPROVED`/user** bằng khóa dòng `User` + tăng `deviceRosterVersion` + ghi `AuditEvent`). Bổ sung `POST /v1/devices/enroll` nếu cần. Gợi ý file: `server/src/devices/routes.ts`, `server/src/devices/service.ts`, `src/api/devicesApi.js`, màn `src/screens/Devices.js`. |
-| 2 | **Danh sách & thu hồi thiết bị / phiên + ngắt socket** (F8, H5) | `SessionSocketRegistry.disconnectSession` và `AuthStore.revokeSession` đã có sẵn | Thêm API `GET /v1/devices`, `DELETE /v1/devices/:id` (thu hồi device → vô hiệu toàn bộ session của device + tăng `deviceRosterVersion` + gọi `disconnectSession` cho từng session + phát inbox event), `GET /v1/sessions`, `DELETE /v1/sessions/:sid` (thu hồi phiên + ngắt socket ≤1s; cân nhắc thêm sweep định kỳ ≤5s). Tạo màn `src/screens/Devices.js`, nối vào `src/screens/Settings.js` / `Account.js` và đăng ký vào `MainStack` trong `src/App.js`. |
-| 3 | **Reauth (`POST /v1/auth/reauth`)** (nền cho H5, H8) | `AUTH_PURPOSES` trong `server/src/auth/signing.ts` đã có sẵn `'reauth'`, nhưng chưa có endpoint & cột/trạng thái kiểm hạn ≤5 phút | Thêm `POST /v1/auth/reauth` trong `server/src/auth/routes.ts` & `service.ts` (yêu cầu mật khẩu + `proof` với `purpose: 'reauth'`, áp login limiter, không mở `sid` mới, lưu mốc `reauthenticatedAt` gắn với `Session`). Dùng chung kiểm tra recent reauth (≤5 phút) cho đổi mật khẩu, xóa tài khoản và duyệt thiết bị. |
-| 4 | **Khóa sinh trắc học** (S7, H6) | Thư viện `expo-local-authentication` đã cài trong `package.json` | Tạo `src/platform/security/biometricGate.js` và `src/screens/LockScreen.js`. Kích hoạt khi mở app (cold start) hoặc quay lại từ nền `>30 giây` (`AppState`), ẩn/xóa nội dung nhạy cảm ngay khi vào nền. Bấm Hủy hoặc không có sinh trắc phải **fail-closed** (không cho vào). Lưu khóa bảo vệ trong `expo-secure-store` với `requireAuthentication: true` để khi đổi vân tay trên máy thì khóa vô hiệu và buộc đăng nhập lại. |
-| 5 | **Chứng minh Android Keystore & Demo g** (S6, H7) | `secureStorage.js` đã dùng `expo-secure-store` (Keystore-backed), nhưng chưa có script kiểm chứng at-rest và chưa chạy `adb` thật | Hoàn thiện `security-demo/g-at-rest/run.js`: dùng `adb shell` / `adb pull` kiểm tra `/data/data/com.whisperchat.app` (AsyncStorage, files, cache), grep chứng minh không có plaintext mật khẩu/refresh token/private key, kiểm `adb backup` bị từ chối; ghi nhận kiểm tra hardware-backed (TEE/StrongBox) vào báo cáo. |
-| 6 | **Tắt sao lưu Android (`allowBackup=false`)** (A2, H7) | `app.config.js` mới có `withGradleArch` và `withNetworkSecurity`, chưa cấu hình `allowBackup` | Tạo Expo config plugin `plugins/withDisableBackup.js` đặt `android:allowBackup="false"`, kèm `dataExtractionRules` và `fullBackupContent` loại trừ toàn bộ; đăng ký trong `app.config.js`, kiểm tra `AndroidManifest.xml` sau prebuild và chứng minh trong H7. |
-| 7 | **Hoàn thiện script Demo a & Demo e** (H3, H4) | `security-demo/a-bruteforce/run.js` và `security-demo/e-refresh-reuse/run.js` mới là khung skeleton (`notImplemented`) | Thay `notImplemented(...)` bằng luồng gọi HTTP + Socket.IO thật tới gateway (ký `deviceBundle` & `proof` đúng định dạng `"whisperchat/device-bundle/v1"` và `"whisperchat/auth-proof/v1"`), trả `{ pass, checks }` đúng chuẩn `security-demo/lib/guard.js`. |
-| 8 | **Hồ sơ, Avatar, Đổi mật khẩu & Xóa tài khoản** (F1, H8) | Server mới có `GET /v1/me`; `Profile.js` mới chỉ hiển thị read-only (`About` gắn cứng `"Available"`, avatar chỉ là chữ cái đầu); `Account.js` đã có Logout thật nhưng nút `"Delete my account"` đang hiện `"Chưa hỗ trợ"` | **Server (`server/src/users/`)**: thêm `PATCH /v1/me` (chỉ cho sửa `displayName`, `about` — cấm sửa `globalRole`), upload/tải avatar qua gateway (giới hạn kích thước/MIME, chỉ bạn bè/chung chat được tải), `POST /v1/me/password` (cần recent reauth, băm Argon2id mới, thu hồi các phiên khác), `DELETE /v1/me` (cần recent reauth, kiểm không còn làm owner nhóm chưa chuyển/giải tán, thu hồi hết phiên/thiết bị, ẩn danh hóa tài khoản).<br>**App**: cập nhật `src/screens/Profile.js` (chỉnh tên/about, đổi avatar) và `src/screens/Account.js` (thêm Đổi mật khẩu + nối nút Xóa tài khoản thay cho `"Chưa hỗ trợ"`). |
-| 9 | **Audit log UI** (COULD — nếu còn thời gian) | Server đã ghi `AuditEvent` + lọc trường nhạy cảm qua `sanitizeAuditMetadata` | Bổ sung màn hình xem lịch sử đăng nhập/thiết bị cho người dùng (nếu kịp sau khi hoàn thành toàn bộ các mục MUST 1–8 ở trên). |
-| 10 | **Dọn 2 điểm nhỏ trong bộ test** | `server/test/fixtures/auth-signing.vector.json` đã có, nhưng `tests/client/auth-signing.test.js` (dòng 91) vẫn để `it.todo(...)`; `server/package.json` (`test:pg`) chưa liệt kê `test/auth-store.pg.test.ts` | Hoàn thiện test đọc trực tiếp `auth-signing.vector.json` trong `tests/client/auth-signing.test.js` để khóa chéo byte-for-byte server↔app, và thêm `test/auth-store.pg.test.ts` vào script `test:pg`. |
+| 1 | **Duyệt thiết bị mới bằng thiết bị cũ** (F8, H5) | `POST /v1/auth/login` đã tạo device `PENDING` + trả `202`; màn `Login.js` đã hiện thông báo chờ duyệt; `Devices.js` đã liệt kê device trạng thái `Chờ duyệt` và có sẵn `reauth` + `GET/DELETE /devices`, `/sessions` | Thêm API server `POST /v1/devices/:id/approve` (kiểm chữ ký từ thiết bị cũ đang `APPROVED` + `reauthToken` còn hạn ≤5 phút qua `SessionReauthVerifier` + giới hạn tối đa **3 thiết bị `APPROVED`/user** bằng khóa dòng `User` + tăng `deviceRosterVersion` + ghi `AuditEvent`). Bổ sung nút **Duyệt** cho device `pending` trong `src/api/devicesApi.js` và `src/screens/Devices.js`. |
+| 2 | **Chứng minh Android Keystore & Demo g** (S6, H7) | `secureStorage.js` đã dùng `expo-secure-store` (Keystore-backed) và `plugins/withAndroidHardening.js` đã tắt backup (`allowBackup=false`), nhưng `security-demo/g-at-rest/run.js` vẫn là skeleton và chưa chạy `adb` thật | Hoàn thiện `security-demo/g-at-rest/run.js`: dùng `adb shell` / `adb pull` kiểm tra `/data/data/com.whisperchat.app` (AsyncStorage, files, cache), grep chứng minh không có plaintext mật khẩu/refresh token/private key, chạy `adb backup -f backup.ab com.whisperchat.app` chứng minh bị từ chối; ghi nhận kiểm tra hardware-backed (TEE/StrongBox) vào báo cáo. |
+| 3 | **Hồ sơ, Avatar, Đổi mật khẩu & Xóa tài khoản** (F1, H8) | Server mới có `GET /v1/me` và `POST /v1/auth/reauth`; `Profile.js` mới chỉ hiển thị read-only (`About` gắn cứng `"Available"`, avatar là chữ cái đầu); `Account.js` đã có Logout thật nhưng nút `"Delete my account"` đang hiện `"Chưa hỗ trợ"` | **Server (`server/src/users/`)**: thêm `PATCH /v1/me` (chỉ cho sửa `displayName`, `about` — cấm sửa `globalRole`), upload/tải avatar qua gateway (giới hạn kích thước/MIME, chỉ bạn bè/chung chat được tải), `POST /v1/me/password` (dùng `reauthToken`, băm Argon2id mới, thu hồi các phiên khác), `DELETE /v1/me` (dùng `reauthToken`, kiểm không còn làm owner nhóm chưa chuyển/giải tán, thu hồi hết phiên/thiết bị, ẩn danh hóa tài khoản).<br>**App**: cập nhật `src/screens/Profile.js` (chỉnh tên/about, đổi avatar) và `src/screens/Account.js` (thêm Đổi mật khẩu + nối nút Xóa tài khoản thay cho `"Chưa hỗ trợ"`). |
+| 4 | **Audit log UI cho người dùng** (COULD — nếu còn thời gian) | Server đã ghi `AuditEvent` + lọc trường nhạy cảm qua `sanitizeAuditMetadata` | Bổ sung màn hình xem lịch sử đăng nhập/thiết bị cho người dùng thường (nếu kịp sau khi hoàn thành các mục MUST ở trên). |
+| 5 | **Kiểm tra trên thiết bị thật** (H1–H8) | Toàn bộ phần app Đợt 1 & Đợt 2 mới chạy trên Jest/mock; server mới smoke-test qua Docker Compose (`docs/plan/p2-stack-smoke.md`) | Cài APK build thật lên điện thoại Android / emulator kết nối Caddy HTTPS: kiểm tra đăng ký/đăng nhập/`202 pending`/đăng xuất; kiểm chứng `BiometricPrompt`, `PrivacyCover`, khóa Keystore `requireAuthentication` khi đổi vân tay trên máy (H6); thử thu hồi phiên/thiết bị giữa 2 máy thật xác nhận tự đăng xuất `≤ 1s` (H5); chạy `adb backup` & Demo g trên máy thật/emulator (H7). |
+| 6 | **Dọn 2 điểm nhỏ trong bộ test** (tùy chọn) | `server/test/fixtures/auth-signing.vector.json` đã có nhưng `tests/client/auth-signing.test.js` (dòng 91) vẫn để `it.todo(...)`; `server/package.json` (`test:pg`) chưa liệt kê `test/auth-store.pg.test.ts` | Hoàn thiện test đọc trực tiếp `auth-signing.vector.json` trong `tests/client/auth-signing.test.js` và thêm `test/auth-store.pg.test.ts` vào script `test:pg`. |
 
 ---
 
 ## 7. Lưu ý (những phần chưa chạy trên thiết bị thật)
 
-- **Chưa chạy thử trên điện thoại Android thật hoặc Android Emulator**: toàn bộ 4 bộ test client (`tests/client/auth-*.test.js`) hiện chạy trên Jest với `fetch` giả lập (`tests/client/auth-gateway.js`) và `expo-secure-store` giả lập trên RAM.
-- **Chưa kiểm chứng thực tế `expo-secure-store` ↔ Android Keystore** trên máy thật (bao gồm kiểm tra TEE/StrongBox và hành vi sau khi khởi động lại máy).
-- **Chưa chạy tích hợp đầu-cuối App thật ↔ Caddy TLS (SPKI pinning) ↔ Gateway thật ↔ PostgreSQL**: hiện phía server và phía client mới được kiểm chứng độc lập trên môi trường test của từng bên.
-- **Chưa kiểm chứng chuyển màn hình thực tế (`AuthStack` ↔ `MainStack`)** trên thiết bị sau đăng ký, đăng nhập, `202 pending`, đăng xuất và khởi động lại app.
-- **Lưu ý nhỏ khi nối với Lát 2**: `authorizedRequest` trong `src/platform/security/authSession.js` tự động `401 → refresh → thử lại 1 lần`, còn tầng chat Lát 2 gọi `getAccessToken()` (chỉ tự refresh khi access token sắp hết hạn trong vòng 30 giây, chưa tự thử lại nếu server thu hồi/trả `401` bất ngờ giữa chừng). Khi test chung toàn app cần kiểm tra kỹ kịch bản token hết hạn hoặc bị thu hồi khi đang mở màn hình chat.
-- Toàn bộ phần còn lại ở mục 6 (biometric lock, duyệt/thu hồi thiết bị trên 2 máy thật, `allowBackup=false`, `adb` dump H7, đổi mật khẩu/xóa tài khoản/avatar) **chưa có code và chưa chạy thử**.
+- **Đã kiểm chứng trên stack server thật (`docs/plan/p2-stack-smoke.md`)**: Docker Compose (`db` + `gateway` + `proxy` Caddy TLS 1.2/1.3) đã chạy thành công kịch bản đăng ký 2 tài khoản, đăng nhập thiết bị đã duyệt và `GET /v1/me` qua HTTPS bằng `scripts/smoke-auth.mjs`; các bộ test server (`vitest`, bao gồm `p2-reauth.test.ts`, `p2-sessions-devices.test.ts`) và `--self-test` của Demo a / Demo e đều đã chạy tự động.
+- **Chưa chạy thử trên điện thoại Android thật hoặc Android Emulator**: toàn bộ test phía app (`tests/client/auth-*.test.js`, `p2-lock.test.js`, `p2-devices-presence.test.js`) hiện chạy trên Jest với `fetch` giả lập, `expo-secure-store` giả lập trên RAM và `expo-local-authentication` mock.
+- **Chưa kiểm chứng thực tế trên máy Android thật**:
+  - `expo-secure-store` ↔ **Android Keystore** (bao gồm kiểm tra TEE/StrongBox, cờ `requireAuthentication` khi đổi vân tay hệ thống và hành vi sau khi khởi động lại máy).
+  - **`BiometricPrompt`**, **`LockScreen`** sau `>30s` nền và **`PrivacyCover`** trên chuyển đổi `AppState` thật (H6).
+  - Màn **`Devices & Sessions`** thu hồi phiên/thiết bị giữa 2 thiết bị thật qua WSS thật để đo thời gian ngắt socket & tự đăng xuất `≤ 1s` (H5).
+  - Tích hợp đầu-cuối **APK thật ↔ Caddy TLS (SPKI pinning) ↔ Gateway thật ↔ PostgreSQL**, và chuyển màn hình thực tế `AuthStack` ↔ `LockStack` ↔ `MainStack`.
+  - Lệnh `adb backup` & kiểm tra merged manifest sau `npx expo prebuild --platform android --clean --no-install` với plugin `plugins/withAndroidHardening.js` (H7).
+- **Lưu ý nhỏ khi nối với Lát 2**: `authorizedRequest` trong `src/platform/security/authSession.js` tự động `401 → refresh → thử lại 1 lần`, còn tầng chat Lát 2 gọi `getAccessToken()` (chỉ tự refresh khi access token sắp hết hạn trong vòng 30 giây, chưa tự thử lại nếu server trả `401` bất ngờ giữa chừng). Khi kiểm thử chung trên thiết bị thật cần thử kỹ kịch bản token hết hạn hoặc phiên bị thu hồi khi đang mở màn hình chat.
+- Các hạng mục còn lại ở mục 6 (duyệt thiết bị mới `POST /v1/devices/:id/approve`, Demo g `adb` dump, hồ sơ/avatar/đổi mật khẩu/xóa tài khoản H8, audit log UI người dùng) **chưa có code và chưa chạy thử**.

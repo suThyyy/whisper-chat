@@ -76,6 +76,17 @@ const parseProfile = (data) => {
   return data;
 };
 
+const parseReauth = (data) => {
+  if (!isObject(data) || !isText(data.reauthToken, 20) || !isTimestamp(data.expiresAt)) {
+    throw invalidResponse();
+  }
+
+  return {
+    expiresAt: data.expiresAt,
+    reauthToken: data.reauthToken,
+  };
+};
+
 /**
  * Gateway auth endpoints (contracts/openapi.yaml). Request/response bodies are never logged.
  * Errors are ApiError (messagesApi); 429 carries retryAfterSeconds from Retry-After.
@@ -134,6 +145,16 @@ export const createAuthApi = ({ baseUrl, getAccessToken, fetchImpl, request } = 
     return parseAuthTokens(response.data);
   };
 
+  const reauth = async ({ password, proof }) => {
+    const response = await client.request({
+      body: { password, proof },
+      method: 'POST',
+      path: '/auth/reauth',
+    });
+
+    return parseReauth(response.data);
+  };
+
   const logout = async () => {
     await client.request({ method: 'POST', path: '/auth/logout' });
   };
@@ -144,5 +165,5 @@ export const createAuthApi = ({ baseUrl, getAccessToken, fetchImpl, request } = 
     return parseProfile(response.data);
   };
 
-  return { createChallenge, login, logout, me, refresh, register };
+  return { createChallenge, login, logout, me, reauth, refresh, register };
 };

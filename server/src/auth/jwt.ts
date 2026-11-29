@@ -6,7 +6,9 @@ import { isUuid } from '../crypto-verification/index.js';
 export const JWT_ALG = 'ES256';
 export const JWT_ISSUER = 'whisperchat-gateway';
 export const JWT_AUDIENCE = 'whisperchat-api';
+export const REAUTH_AUDIENCE = 'whisperchat-reauth';
 export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
+export const REAUTH_TOKEN_TTL_SECONDS = 5 * 60;
 
 export interface AccessClaims {
   userId: string;
@@ -78,6 +80,30 @@ export class AccessTokens {
 
   /** Signature, alg, kid, iss, aud and exp only; session state is checked by the caller. Never throws. */
   async verify(token: string): Promise<AccessClaims | null> {
+    return this.verifyWith(token, JWT_AUDIENCE, ACCESS_TOKEN_TTL_SECONDS);
+  }
+
+  async issueReauth(subject: { userId: string; sessionId: string; deviceId: string }): Promise<IssuedAccessToken> {
+    const iat = Math.floor(this.now().getTime() / 1000);
+    const exp = iat + REAUTH_TOKEN_TTL_SECONDS;
+    const token = await new SignJWT({ sid: subject.sessionId, did: subject.deviceId })
+      .setProtectedHeader({ alg: JWT_ALG, kid: this.keys.kid, typ: 'JWT' })
+      .setIssuer(JWT_ISSUER)
+      .setAudience(REAUTH_AUDIENCE)
+      .setSubject(subject.userId)
+      .setJti(randomUUID())
+      .setIssuedAt(iat)
+      .setExpirationTime(exp)
+      .sign(this.keys.privateKey);
+    return { token, expiresAtMs: exp * 1000 };
+  }
+
+  /** Signature, alg, kid, iss, reauth aud and <=5m exp only; session state checked by caller. Never throws. */
+  async verifyReauth(token: string): Promise<AccessClaims | null> {
+    return this.verifyWith(token, REAUTH_AUDIENCE, REAUTH_TOKEN_TTL_SECONDS);
+  }
+
+  private async verifyWith(token: string, audience: string, maxTtlSeconds: number): Promise<AccessClaims | null> {
     try {
       const { payload } = await jwtVerify(
         token,
@@ -89,7 +115,7 @@ export class AccessTokens {
         {
           algorithms: [JWT_ALG],
           issuer: JWT_ISSUER,
-          audience: JWT_AUDIENCE,
+          audience,
           currentDate: this.now(),
           requiredClaims: ['sub', 'sid', 'did', 'jti', 'iat', 'exp']
         }
@@ -98,7 +124,7 @@ export class AccessTokens {
       if (!isUuid(sub) || !isUuid(sid) || !isUuid(did) || typeof jti !== 'string' || typeof iat !== 'number' || typeof exp !== 'number') {
         return null;
       }
-      if (exp - iat > ACCESS_TOKEN_TTL_SECONDS) return null;
+      if (exp - iat > maxTtlSeconds) return null;
       return { userId: sub, sessionId: sid, deviceId: did, jti, issuedAt: iat, expiresAt: exp };
     } catch {
       return null;
