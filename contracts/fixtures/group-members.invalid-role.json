@@ -1,0 +1,12 @@
+{
+  "chatId": "30000000-0000-4000-8000-000000000002",
+  "myRole": "superuser",
+  "members": [
+    {
+      "userId": "20000000-0000-4000-8000-000000000001",
+      "displayName": "An Nguyen",
+      "role": "owner",
+      "joinedAt": 1795852800000
+    }
+  ]
+}

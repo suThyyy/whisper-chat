@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: WhisperChat Secure Gateway API
-  version: 1.2.0
+  version: 1.3.0
   description: Frozen P0 contract. Ciphertext only; unknown request fields are rejected.
 servers:
   - url: https://whisperchat.lan:8443/v1
@@ -149,6 +149,16 @@ paths:
       responses:
         '200': {description: Friends, content: {application/json: {schema: {$ref: '#/components/schemas/FriendPage'}}}}
   /friend-requests:
+    get:
+      tags: [Friends]
+      operationId: listFriendRequests
+      description: Pending friend requests of the caller, newest first, at most 100. v1.3.0.
+      x-rate-limit: {limit: 30, window: 60s, keys: [uid]}
+      parameters:
+        - {$ref: '#/components/parameters/RequestDirection'}
+      responses:
+        '200': {description: Pending requests, content: {application/json: {schema: {$ref: '#/components/schemas/FriendRequestList'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
     post:
       tags: [Friends]
       operationId: createFriendRequest
@@ -184,6 +194,14 @@ paths:
       responses:
         '204': {description: Friendship removed}
         '404': {$ref: '#/components/responses/NotFound'}
+  /blocks:
+    get:
+      tags: [Friends]
+      operationId: listBlocks
+      description: Users the caller has blocked, newest first, at most 200. v1.3.0.
+      x-rate-limit: {limit: 30, window: 60s, keys: [uid]}
+      responses:
+        '200': {description: Blocked users, content: {application/json: {schema: {$ref: '#/components/schemas/BlockList'}}}}
   /blocks/{userId}:
     put:
       tags: [Friends]
@@ -323,6 +341,14 @@ paths:
       responses:
         '201': {description: Invite, content: {application/json: {schema: {$ref: '#/components/schemas/GroupInvite'}}}}
         '409': {$ref: '#/components/responses/Conflict'}
+  /group-invites:
+    get:
+      tags: [Groups]
+      operationId: listGroupInvites
+      description: Pending, unexpired group invites addressed to the caller, newest first, at most 100. v1.3.0.
+      x-rate-limit: {limit: 30, window: 60s, keys: [uid]}
+      responses:
+        '200': {description: Pending invites, content: {application/json: {schema: {$ref: '#/components/schemas/GroupInviteList'}}}}
   /group-invites/{inviteId}/accept:
     post:
       tags: [Groups]
@@ -339,6 +365,16 @@ paths:
       x-rate-limit: {limit: 20, window: 60s, keys: [uid]}
       parameters: [{$ref: '#/components/parameters/InviteId'}]
       responses: {'204': {description: Invite rejected}}
+  /groups/{chatId}/members:
+    get:
+      tags: [Groups]
+      operationId: listGroupMembers
+      description: Active members with roles plus the caller's own role. Active members only; any other caller or id is 404. v1.3.0.
+      x-rate-limit: {limit: 60, window: 60s, keys: [uid]}
+      parameters: [{$ref: '#/components/parameters/ChatId'}]
+      responses:
+        '200': {description: Members, content: {application/json: {schema: {$ref: '#/components/schemas/GroupMembers'}}}}
+        '404': {$ref: '#/components/responses/NotFound'}
   /groups/{chatId}/members/{userId}:
     delete:
       tags: [Groups]
@@ -533,6 +569,7 @@ components:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   parameters:
     Cursor: {name: cursor, in: query, schema: {type: string, maxLength: 512}}
+    RequestDirection: {name: direction, in: query, schema: {enum: [incoming, outgoing], default: incoming}}
     SearchQuery: {name: query, in: query, required: true, schema: {type: string, minLength: 3, maxLength: 100}}
     IdempotencyKey: {name: Idempotency-Key, in: header, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
     UserId: {name: userId, in: path, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
@@ -729,6 +766,28 @@ components:
       additionalProperties: false
       required: [items]
       properties: {items: {type: array, items: {$ref: '#/components/schemas/UserProfile'}}, nextCursor: {type: [string, 'null']}}
+    FriendRequestEntry:
+      description: FriendRequest fields plus the other party's profile (the requester for incoming, the recipient for outgoing). v1.3.0.
+      type: object
+      additionalProperties: false
+      required: [id, requesterId, recipientId, status, createdAt, user]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        requesterId: {$ref: '#/components/schemas/Uuid'}
+        recipientId: {$ref: '#/components/schemas/Uuid'}
+        status: {const: pending}
+        createdAt: {type: integer, minimum: 0}
+        user: {$ref: '#/components/schemas/UserProfile'}
+    FriendRequestList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties: {items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/FriendRequestEntry'}}}
+    BlockList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties: {items: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/UserProfile'}}}
     Device:
       type: object
       additionalProperties: false
@@ -803,6 +862,25 @@ components:
         inviteeId: {$ref: '#/components/schemas/Uuid'}
         status: {enum: [pending, accepted, rejected, expired]}
         expiresAt: {type: integer, minimum: 0}
+    GroupInviteEntry:
+      description: GroupInvite fields plus the group name and the inviter's display name. v1.3.0.
+      type: object
+      additionalProperties: false
+      required: [id, chatId, inviterId, inviteeId, status, expiresAt, chatName, inviterName]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        chatId: {$ref: '#/components/schemas/Uuid'}
+        inviterId: {$ref: '#/components/schemas/Uuid'}
+        inviteeId: {$ref: '#/components/schemas/Uuid'}
+        status: {const: pending}
+        expiresAt: {type: integer, minimum: 0}
+        chatName: {type: [string, 'null'], maxLength: 100}
+        inviterName: {type: string, maxLength: 100}
+    GroupInviteList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties: {items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/GroupInviteEntry'}}}
     GroupRolePatch:
       type: object
       additionalProperties: false
@@ -818,6 +896,24 @@ components:
       additionalProperties: false
       required: [userId, role, joinedAt]
       properties: {userId: {$ref: '#/components/schemas/Uuid'}, role: {enum: [owner, admin, member]}, joinedAt: {type: integer, minimum: 0}}
+    GroupMemberEntry:
+      type: object
+      additionalProperties: false
+      required: [userId, displayName, role, joinedAt]
+      properties:
+        userId: {$ref: '#/components/schemas/Uuid'}
+        displayName: {type: string, maxLength: 100}
+        role: {enum: [owner, admin, member]}
+        joinedAt: {type: integer, minimum: 0}
+    GroupMembers:
+      description: Active members, oldest first (at most 10), and the role of the caller. v1.3.0.
+      type: object
+      additionalProperties: false
+      required: [chatId, myRole, members]
+      properties:
+        chatId: {$ref: '#/components/schemas/Uuid'}
+        myRole: {enum: [owner, admin, member]}
+        members: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/GroupMemberEntry'}}
     Chat:
       type: object
       additionalProperties: false

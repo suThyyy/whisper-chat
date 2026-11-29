@@ -1,7 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
+import React, { useState, useEffect } from 'react';
 import { useNavigation } from '@react-navigation/native';
-import React, { useMemo, useState, useEffect } from 'react';
-import { query, orderBy, collection, onSnapshot } from 'firebase/firestore';
 import {
   Text,
   View,
@@ -15,163 +14,178 @@ import {
   ActivityIndicator,
 } from 'react-native';
 
+import { groupsApi } from '../api/groupsApi';
 import ContactRow from '../components/ContactRow';
-import { auth, database } from '../config/firebase';
 import { colors, layout, spacing } from '../config/constants';
-import { getDisplayName, getUserStatusText } from '../utils/chat';
-import { createGroupChat, MAX_CHAT_MEMBERS } from '../services/chatService';
+import { friendsApi, ACTION_FAILED_MESSAGE } from '../api/friendsApi';
+
+const MAX_GROUP_MEMBERS = 10;
 
 const Group = () => {
   const navigation = useNavigation();
-  const [selectedItems, setSelectedItems] = useState([]);
-  const [users, setUsers] = useState([]);
+  const [friends, setFriends] = useState([]);
+  const [selectedIds, setSelectedIds] = useState([]);
   const [modalVisible, setModalVisible] = useState(false);
   const [groupName, setGroupName] = useState('');
+  const [isLoading, setIsLoading] = useState(true);
   const [isCreatingGroup, setIsCreatingGroup] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
 
   useEffect(() => {
-    const collectionUserRef = collection(database, 'users');
-    const q = query(collectionUserRef, orderBy('name', 'asc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setUsers(snapshot.docs);
-    });
+    let isActive = true;
 
-    return () => unsubscribe();
+    friendsApi
+      .listFriends()
+      .then((response) => {
+        if (isActive) {
+          setFriends(response.data?.items ?? []);
+        }
+      })
+      .catch(() => {
+        if (isActive) {
+          setErrorMessage(ACTION_FAILED_MESSAGE);
+        }
+      })
+      .finally(() => {
+        if (isActive) {
+          setIsLoading(false);
+        }
+      });
+
+    return () => {
+      isActive = false;
+    };
   }, []);
 
   useEffect(() => {
     navigation.setOptions({
       headerRight: () =>
-        selectedItems.length > 0 && <Text style={styles.itemCount}>{selectedItems.length}</Text>,
+        selectedIds.length > 0 ? <Text style={styles.itemCount}>{selectedIds.length}</Text> : null,
     });
-  }, [navigation, selectedItems]);
+  }, [navigation, selectedIds]);
 
-  const handleName = (user) => getDisplayName(user.data(), auth?.currentUser?.email);
-
-  const handleSubtitle = (user) => getUserStatusText(user.data().email, auth?.currentUser?.email);
-
-  const handleOnPress = (user) => {
-    selectItems(user);
-  };
-
-  const selectItems = (user) => {
-    setSelectedItems((prevItems) => {
-      if (prevItems.includes(user.id)) {
-        return prevItems.filter((item) => item !== user.id);
-      }
-
-      if (prevItems.length >= MAX_CHAT_MEMBERS - 1) {
-        Alert.alert('Group is full', `A group can have at most ${MAX_CHAT_MEMBERS} members.`);
-        return prevItems;
-      }
-
-      return [...prevItems, user.id];
-    });
-  };
-
-  const getSelected = (user) => selectedItems.includes(user.id);
-
-  const deSelectItems = () => {
-    setSelectedItems([]);
-  };
-
-  const handleFabPress = () => {
-    setModalVisible(true);
-  };
-
-  const selectableUsers = useMemo(
-    () => users.filter((user) => user.data().email !== auth?.currentUser?.email),
-    [users]
-  );
-
-  const handleCreateGroup = async () => {
-    if (!groupName.trim()) {
-      Alert.alert('Missing group name', 'Group name cannot be empty.');
+  const toggleFriend = (friend) => {
+    if (selectedIds.includes(friend.id)) {
+      setSelectedIds(selectedIds.filter((id) => id !== friend.id));
       return;
     }
 
-    const usersToAdd = users
-      .filter((user) => selectedItems.includes(user.id))
-      .map((user) => user.data());
+    if (selectedIds.length >= MAX_GROUP_MEMBERS - 1) {
+      Alert.alert('Nhóm đã đủ thành viên', `Nhóm có tối đa ${MAX_GROUP_MEMBERS} thành viên.`);
+      return;
+    }
+
+    setSelectedIds([...selectedIds, friend.id]);
+  };
+
+  const handleCreateGroup = async () => {
+    const name = groupName.trim();
+
+    if (!name) {
+      Alert.alert('Thiếu tên nhóm', 'Tên nhóm không được để trống.');
+      return;
+    }
+
+    setIsCreatingGroup(true);
 
     try {
-      setIsCreatingGroup(true);
-      const chatId = await createGroupChat({
-        currentUser: auth?.currentUser,
-        groupName,
-        selectedUsers: usersToAdd,
-      });
+      const created = await groupsApi.createGroup({ name });
+      const chat = created.data;
+      const invites = await Promise.allSettled(
+        selectedIds.map((userId) => groupsApi.createGroupInvite({ chatId: chat.id, userId }))
+      );
 
-      navigation.navigate('Chat', { id: chatId, chatName: groupName.trim() });
-      deSelectItems();
+      if (invites.some((result) => result.status === 'rejected')) {
+        Alert.alert('Chưa gửi hết lời mời', ACTION_FAILED_MESSAGE);
+      }
+
+      navigation.navigate('Chat', { chatName: name, id: chat.id });
+      setSelectedIds([]);
       setModalVisible(false);
       setGroupName('');
     } catch (error) {
-      Alert.alert('Unable to create group', error.message);
+      Alert.alert('Không thể tạo nhóm', ACTION_FAILED_MESSAGE);
     } finally {
       setIsCreatingGroup(false);
     }
   };
 
-  const renderUser = ({ item }) => (
-    <ContactRow
-      style={getSelected(item) ? styles.selectedContactRow : undefined}
-      name={handleName(item)}
-      subtitle={handleSubtitle(item)}
-      onPress={() => handleOnPress(item)}
-      selected={getSelected(item)}
-      showForwardIcon={false}
-    />
-  );
+  const renderFriend = ({ item }) => {
+    const isSelected = selectedIds.includes(item.id);
+
+    return (
+      <ContactRow
+        style={isSelected ? styles.selectedContactRow : undefined}
+        name={item.displayName}
+        subtitle=""
+        onPress={() => toggleFriend(item)}
+        selected={isSelected}
+        showForwardIcon={false}
+      />
+    );
+  };
+
+  const renderBody = () => {
+    if (isLoading) {
+      return <ActivityIndicator color={colors.teal} style={styles.loading} />;
+    }
+
+    if (friends.length === 0) {
+      return (
+        <View style={styles.blankContainer}>
+          <Text style={styles.textContainer}>Bạn chưa có bạn bè để mời.</Text>
+        </View>
+      );
+    }
+
+    return (
+      <FlatList
+        data={friends}
+        renderItem={renderFriend}
+        keyExtractor={(item) => item.id}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.listContent}
+      />
+    );
+  };
 
   return (
-    <Pressable style={styles.container} onPress={deSelectItems}>
-      {selectableUsers.length === 0 ? (
-        <View style={styles.pageContent}>
-          <View style={styles.listCard}>
-            <View style={styles.blankContainer}>
-              <Text style={styles.textContainer}>No registered users yet</Text>
-            </View>
-          </View>
-        </View>
-      ) : (
-        <View style={styles.pageContent}>
-          <View style={styles.listCard}>
-            <FlatList
-              data={selectableUsers}
-              renderItem={renderUser}
-              keyExtractor={(item) => item.id}
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={styles.listContent}
-            />
-          </View>
-        </View>
-      )}
-      {selectedItems.length > 0 && (
-        <TouchableOpacity style={styles.fab} onPress={handleFabPress} disabled={isCreatingGroup}>
+    <Pressable style={styles.container} onPress={() => setSelectedIds([])}>
+      <View style={styles.pageContent}>
+        {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
+        <View style={styles.listCard}>{renderBody()}</View>
+      </View>
+
+      {selectedIds.length > 0 && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Tạo nhóm"
+          style={styles.fab}
+          onPress={() => setModalVisible(true)}
+          disabled={isCreatingGroup}
+        >
           <View style={styles.fabContainer}>
             <Ionicons name="arrow-forward-outline" size={24} color="white" />
           </View>
         </TouchableOpacity>
       )}
+
       <Modal
         animationType="slide"
         transparent
         visible={modalVisible}
-        onRequestClose={() => {
-          setModalVisible(!modalVisible);
-        }}
+        onRequestClose={() => setModalVisible(false)}
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalView}>
-            <Text style={styles.modalText}>Enter Group Name</Text>
+            <Text style={styles.modalText}>Nhập tên nhóm</Text>
             <TextInput
               style={styles.input}
               onChangeText={setGroupName}
               value={groupName}
-              placeholder="Group Name"
+              placeholder="Tên nhóm"
               editable={!isCreatingGroup}
-              onSubmitEditing={handleCreateGroup} // Create group on submit
+              onSubmitEditing={handleCreateGroup}
             />
             <TouchableOpacity
               style={[styles.createButton, isCreatingGroup ? styles.createButtonDisabled : undefined]}
@@ -181,7 +195,7 @@ const Group = () => {
               {isCreatingGroup ? (
                 <ActivityIndicator color="white" />
               ) : (
-                <Text style={styles.createButtonLabel}>Create group</Text>
+                <Text style={styles.createButtonLabel}>Tạo nhóm</Text>
               )}
             </TouchableOpacity>
           </View>
@@ -217,6 +231,11 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 16,
     fontWeight: '600',
+  },
+  errorText: {
+    color: colors.red,
+    fontSize: 14,
+    marginBottom: spacing.xs,
   },
   fab: {
     bottom: layout.fabOffset,
@@ -256,6 +275,9 @@ const styles = StyleSheet.create({
     paddingBottom: 88,
     paddingTop: spacing.xs,
   },
+  loading: {
+    marginTop: spacing.lg,
+  },
   modalBackdrop: {
     backgroundColor: 'rgba(0, 0, 0, 0.2)',
     flex: 1,
@@ -285,6 +307,7 @@ const styles = StyleSheet.create({
   },
   textContainer: {
     fontSize: 16,
+    textAlign: 'center',
   },
 });
 

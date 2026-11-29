@@ -20,6 +20,7 @@ import Profile from './screens/Profile';
 import Account from './screens/Account';
 import Settings from './screens/Settings';
 import ChatInfo from './screens/ChatInfo';
+import Friends from './screens/Friends';
 import { colors } from './config/constants';
 import ChatMenu from './components/ChatMenu';
 import ChatHeader from './components/ChatHeader';
@@ -80,6 +81,7 @@ const MainStack = () => (
     <Stack.Screen name="Account" component={Account} />
     <Stack.Screen name="Group" component={Group} options={{ title: 'New Group' }} />
     <Stack.Screen name="ChatInfo" component={ChatInfo} options={{ title: 'Chat Information' }} />
+    <Stack.Screen name="Friends" component={Friends} options={{ title: 'Friends' }} />
   </Stack.Navigator>
 );
 

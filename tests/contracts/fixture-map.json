@@ -14,6 +14,10 @@
     "recall.valid.json": { "schema": "e2ee#/$defs/recallControl", "schemaValid": true },
     "recall.invalid-extra-field.json": { "schema": "e2ee#/$defs/recallControl", "schemaValid": false },
     "roster.valid.json": { "schema": "openapi#/components/schemas/Roster", "schemaValid": true },
-    "roster.invalid-missing-revision.json": { "schema": "openapi#/components/schemas/Roster", "schemaValid": false, "why": "v1.2.0: rosterRevision is required so the client can build header.rosterRevision" }
+    "roster.invalid-missing-revision.json": { "schema": "openapi#/components/schemas/Roster", "schemaValid": false, "why": "v1.2.0: rosterRevision is required so the client can build header.rosterRevision" },
+    "friend-requests-list.valid.json": { "schema": "openapi#/components/schemas/FriendRequestList", "schemaValid": true },
+    "group-invites-list.valid.json": { "schema": "openapi#/components/schemas/GroupInviteList", "schemaValid": true },
+    "group-members.valid.json": { "schema": "openapi#/components/schemas/GroupMembers", "schemaValid": true },
+    "group-members.invalid-role.json": { "schema": "openapi#/components/schemas/GroupMembers", "schemaValid": false, "why": "v1.3.0: role is a closed enum owner|admin|member" }
   }
 }

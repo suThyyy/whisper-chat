@@ -1,5 +1,18 @@
 # Contract changelog
 
+## 1.3.0 — 2026-11-29
+
+Thay đổi chỉ thêm (minor), owner duyệt ngày 29/11/2026. Không đổi route, field hay phân quyền của bản 1.2.0.
+
+- Thêm 4 route đọc, cùng nhóm Friends/Groups, `bearerAuth`, có `x-rate-limit`. Lý do: màn Friends và ChatInfo cần danh sách mà 1.2.0 không có đường lấy (người nhận không biết `requestId` để accept/reject; không có danh sách thành viên kèm vai trò).
+  - `GET /friend-requests?direction=incoming|outgoing` (`listFriendRequests`, mặc định `incoming`) → `FriendRequestList {items: FriendRequestEntry[]}`; `FriendRequestEntry` = `FriendRequest` + `user: UserProfile` (bên còn lại: người gửi với `incoming`, người nhận với `outgoing`). Chỉ trả request `pending` của chính người gọi, mới nhất trước, tối đa 100.
+  - `GET /blocks` (`listBlocks`) → `BlockList {items: UserProfile[]}`: người dùng mà người gọi đã chặn, tối đa 200. Không có API cho bên bị chặn biết mình bị chặn.
+  - `GET /group-invites` (`listGroupInvites`) → `GroupInviteList {items: GroupInviteEntry[]}`; `GroupInviteEntry` = `GroupInvite` + `chatName` (string|null) + `inviterName`. Chỉ lời mời `pending`, chưa hết hạn, gửi tới người gọi, tối đa 100.
+  - `GET /groups/{chatId}/members` (`listGroupMembers`) → `GroupMembers {chatId, myRole, members: GroupMemberEntry[]}`; `GroupMemberEntry {userId, displayName, role, joinedAt}`; `myRole` là vai trò của người gọi. Chỉ thành viên đang hoạt động của group còn tồn tại gọi được; id lạ, direct chat, người ngoài, người đã rời/bị kick và group đã giải tán đều trả 404 giống nhau.
+- Không route nào trả email hay trường nhạy cảm; `UserProfile` giữ nguyên bốn field của 1.0.0.
+- Thêm fixtures `friend-requests-list.valid.json`, `group-invites-list.valid.json`, `group-members.valid.json`, `group-members.invalid-role.json` và khai báo trong `tests/contracts/fixture-map.json`.
+- Không đổi `e2ee-envelope.schema.json`, không đổi Prisma schema.
+
 ## 1.2.0 — 2026-11-24
 
 Thay đổi response (minor), owner duyệt ngày 24/11/2026.
