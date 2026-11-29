@@ -4,10 +4,13 @@
 }
 
 :{$GATEWAY_PORT} {
-  tls /etc/caddy/certs/server.crt /etc/caddy/secrets/server.key
+  tls /etc/caddy/certs/server.crt /etc/caddy/secrets/server.key {
+    protocols tls1.2 tls1.3
+  }
   reverse_proxy gateway:3000
   header {
     -Server
+    Strict-Transport-Security "max-age=31536000"
     X-Content-Type-Options nosniff
     Referrer-Policy no-referrer
   }

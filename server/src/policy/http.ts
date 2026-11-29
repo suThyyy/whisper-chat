@@ -5,6 +5,7 @@
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, unauthorized } from '../messages/errors.js';
 import type { AccessTokenVerifier, AuthContext } from '../messages/ports.js';
+import { RateLimitedError } from '../rate-limit/limiter.js';
 
 const BEARER_RE = /^Bearer ([A-Za-z0-9._~+/=-]{20,4096})$/;
 const BODY_LIMIT = 8 * 1024;
@@ -36,7 +37,18 @@ export function installAccessHttp(scope: FastifyInstance, tokens: AccessTokenVer
     contexts.set(request, ctx);
   });
 
-  scope.setErrorHandler((error: FastifyError | ApiError, request, reply: FastifyReply) => {
+  scope.setErrorHandler((error: FastifyError | ApiError | RateLimitedError, request, reply: FastifyReply) => {
+    if (error instanceof RateLimitedError) {
+      return reply
+        .status(429)
+        .header('retry-after', String(error.retryAfterSeconds))
+        .send({
+          code: 'RATE_LIMITED',
+          message: 'Too many requests',
+          requestId: request.id,
+          retryAfterSeconds: error.retryAfterSeconds
+        });
+    }
     if (error instanceof ApiError) {
       return reply.status(error.statusCode).send({ code: error.code, message: error.message, requestId: request.id });
     }

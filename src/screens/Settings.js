@@ -23,6 +23,8 @@ const Settings = ({ navigation }) => {
 
   const handleOpenProfile = useCallback(() => navigation.navigate('Profile'), [navigation]);
   const handleOpenAccount = useCallback(() => navigation.navigate('Account'), [navigation]);
+  const handleOpenDevices = useCallback(() => navigation.navigate('Devices'), [navigation]);
+  const handleOpenAdmin = useCallback(() => navigation.navigate('Admin'), [navigation]);
   const handleOpenHelp = useCallback(() => navigation.navigate('Help'), [navigation]);
   const handleOpenAbout = useCallback(() => navigation.navigate('About'), [navigation]);
 
@@ -47,6 +49,26 @@ const Settings = ({ navigation }) => {
             iconColor="black"
             accessibilityHint="Opens account actions"
           />
+
+          <Cell
+            title="Devices & Sessions"
+            subtitle="Manage active devices and sessions"
+            icon="phone-portrait-outline"
+            onPress={handleOpenDevices}
+            iconColor="black"
+            accessibilityHint="Opens device and session management"
+          />
+
+          {user?.globalRole === 'admin' ? (
+            <Cell
+              title="Admin"
+              subtitle="Audit logs and user administration"
+              icon="shield-checkmark-outline"
+              onPress={handleOpenAdmin}
+              iconColor="black"
+              accessibilityHint="Opens admin tools"
+            />
+          ) : null}
 
           <Cell
             title="Help"

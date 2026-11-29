@@ -10,6 +10,7 @@ import { groupRoutes } from '../groups/routes.js';
 import { GroupService, type ReauthVerifier } from '../groups/service.js';
 import type { AccessTokenVerifier, ChatDirectory } from '../messages/ports.js';
 import { installAccessHttp } from '../policy/http.js';
+import type { RateLimiter } from '../rate-limit/limiter.js';
 import { chatRoutes } from './routes.js';
 import { ChatService, StoreChatDirectory } from './service.js';
 import type { AccessStore } from './store.js';
@@ -19,6 +20,7 @@ export interface AccessDeps {
   store: AccessStore;
   /** Recent-reauth proof for transfer-owner and dissolve; without it both answer 403 REAUTH_REQUIRED. */
   reauth?: ReauthVerifier;
+  limiter?: RateLimiter;
   now?: () => Date;
 }
 
@@ -31,15 +33,15 @@ export interface AccessSlice {
 
 export function registerAccessSlice(app: FastifyInstance, deps: AccessDeps): AccessSlice {
   const common = { store: deps.store, ...(deps.now ? { now: deps.now } : {}) };
-  const friends = new FriendService(common);
+  const friends = new FriendService({ ...common, ...(deps.limiter ? { limiter: deps.limiter } : {}) });
   const chatService = new ChatService(common);
   const groups = new GroupService({ ...common, ...(deps.reauth ? { reauth: deps.reauth } : {}) });
   void app.register(
     async (scope) => {
       const authOf = installAccessHttp(scope, deps.tokens);
-      friendRoutes(scope, friends, authOf);
-      chatRoutes(scope, chatService, authOf);
-      groupRoutes(scope, groups, authOf);
+      friendRoutes(scope, friends, authOf, deps.limiter);
+      chatRoutes(scope, chatService, authOf, deps.limiter);
+      groupRoutes(scope, groups, authOf, deps.limiter);
     },
     { prefix: '/v1' }
   );

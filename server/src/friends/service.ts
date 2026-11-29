@@ -13,6 +13,7 @@ import {
   badRequest,
   bodyUuid,
   conflict,
+  directPairKey,
   exactBody,
   forbidden,
   notFound,
@@ -21,11 +22,13 @@ import {
   SEARCH_MIN_CHARS,
   SEARCH_PAGE_SIZE
 } from '../policy/index.js';
+import { RULES, type RateLimiter } from '../rate-limit/limiter.js';
 
 export const FRIEND_PAGE_SIZE = 50;
 
 export interface FriendServiceDeps {
   store: AccessStore;
+  limiter?: RateLimiter;
   now?: () => Date;
 }
 
@@ -71,6 +74,9 @@ export class FriendService {
   async createRequest(auth: AuthContext, body: unknown) {
     const targetId = bodyUuid(exactBody(body, ['targetUserId']).targetUserId, 'targetUserId');
     if (targetId === auth.userId) throw badRequest('INVALID_TARGET', 'Cannot send a request to yourself');
+    if (this.deps.limiter) {
+      await this.deps.limiter.consume([RULES.friendRequestPair, directPairKey(auth.userId, targetId)]);
+    }
     const now = this.now();
     const row = await this.deps.store.transaction(async (tx) => {
       await tx.lockPair(auth.userId, targetId);

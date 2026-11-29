@@ -159,6 +159,11 @@ export interface AccessStore {
   /** Null unless the chat is live and the actor is an active member of it. */
   listMembers(chatId: string, actorId: string): Promise<{ chat: ChatRecord; members: MemberView[] } | null>;
   listPendingInvites(inviteeId: string, now: Date): Promise<PendingInvite[]>;
+
+  /** Accepted friends and active co-members of live non-blocked chats. */
+  listPresencePeers(userId: string): Promise<string[]>;
+  /** Subset of `targetIds` that `viewerId` is allowed to observe presence for (peers plus self). */
+  filterPresenceTargets(viewerId: string, targetIds: readonly string[]): Promise<string[]>;
 }
 
 const CHAT_CURSOR_RE = /^([0-9]{1,16}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;

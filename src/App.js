@@ -2,10 +2,11 @@ import 'react-native-get-random-values';
 import { registerRootComponent } from 'expo';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useContext } from 'react';
-import { View, ActivityIndicator } from 'react-native';
 import { MenuProvider } from 'react-native-popup-menu';
+import { usePreventScreenCapture } from 'expo-screen-capture';
 import { NavigationContainer } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
+import { View, StyleSheet, ActivityIndicator } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 
 import Chat from './screens/Chat';
@@ -15,16 +16,20 @@ import Login from './screens/Login';
 import Users from './screens/Users';
 import About from './screens/About';
 import Group from './screens/Group';
+import Admin from './screens/Admin';
 import SignUp from './screens/SignUp';
 import Profile from './screens/Profile';
 import Account from './screens/Account';
+import Friends from './screens/Friends';
+import Devices from './screens/Devices';
 import Settings from './screens/Settings';
 import ChatInfo from './screens/ChatInfo';
-import Friends from './screens/Friends';
 import { colors } from './config/constants';
 import ChatMenu from './components/ChatMenu';
+import LockScreen from './screens/LockScreen';
 import ChatHeader from './components/ChatHeader';
 import { configureNotifications } from './services/notificationService';
+import { BiometricLockContext, BiometricLockProvider } from './contexts/BiometricLockContext';
 import { UnreadMessagesContext, UnreadMessagesProvider } from './contexts/UnreadMessagesContext';
 import {
   AuthenticatedUserContext,
@@ -66,7 +71,13 @@ const MainStack = () => (
       name="Chat"
       component={Chat}
       options={({ route }) => ({
-        headerTitle: () => <ChatHeader chatName={route.params.chatName} chatId={route.params.id} />,
+        headerTitle: () => (
+          <ChatHeader
+            chatName={route.params.chatName}
+            chatId={route.params.id}
+            peerUserId={route.params?.peerUserId}
+          />
+        ),
         headerRight: () => (
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             <ChatMenu chatName={route.params.chatName} chatId={route.params.id} />
@@ -79,9 +90,17 @@ const MainStack = () => (
     <Stack.Screen name="About" component={About} />
     <Stack.Screen name="Help" component={Help} />
     <Stack.Screen name="Account" component={Account} />
+    <Stack.Screen name="Devices" component={Devices} options={{ title: 'Devices & Sessions' }} />
+    <Stack.Screen name="Admin" component={Admin} options={{ title: 'Admin' }} />
     <Stack.Screen name="Group" component={Group} options={{ title: 'New Group' }} />
     <Stack.Screen name="ChatInfo" component={ChatInfo} options={{ title: 'Chat Information' }} />
     <Stack.Screen name="Friends" component={Friends} options={{ title: 'Friends' }} />
+  </Stack.Navigator>
+);
+
+const LockStack = () => (
+  <Stack.Navigator screenOptions={{ headerShown: false }}>
+    <Stack.Screen name="LockScreen" component={LockScreen} />
   </Stack.Navigator>
 );
 
@@ -92,22 +111,42 @@ const AuthStack = () => (
   </Stack.Navigator>
 );
 
+const PrivacyCover = () => (
+  <View style={styles.privacyCover} testID="privacy-cover">
+    <Ionicons name="lock-closed" size={48} color="white" />
+  </View>
+);
+
 const RootNavigator = () => {
   const { user } = useContext(AuthenticatedUserContext);
+  const { covered, locked } = useContext(BiometricLockContext);
 
   if (typeof user === 'undefined') {
     return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+      <View style={styles.loading}>
         <ActivityIndicator size="large" />
       </View>
     );
   }
 
-  return <NavigationContainer>{user ? <MainStack /> : <AuthStack />}</NavigationContainer>;
+  let content = <AuthStack />;
+
+  if (user) {
+    content = locked ? <LockStack /> : <MainStack />;
+  }
+
+  return (
+    <View style={styles.root}>
+      <NavigationContainer>{content}</NavigationContainer>
+      {user && covered ? <PrivacyCover /> : null}
+    </View>
+  );
 };
 
 /* global __DEV__ */
 const App = () => {
+  usePreventScreenCapture();
+
   useEffect(() => {
     configureNotifications();
 
@@ -127,12 +166,36 @@ const App = () => {
   return (
     <MenuProvider>
       <AuthenticatedUserProvider>
-        <UnreadMessagesProvider>
-          <RootNavigator />
-        </UnreadMessagesProvider>
+        <BiometricLockProvider>
+          <UnreadMessagesProvider>
+            <RootNavigator />
+          </UnreadMessagesProvider>
+        </BiometricLockProvider>
       </AuthenticatedUserProvider>
     </MenuProvider>
   );
 };
+
+const styles = StyleSheet.create({
+  loading: {
+    alignItems: 'center',
+    flex: 1,
+    justifyContent: 'center',
+  },
+  privacyCover: {
+    alignItems: 'center',
+    backgroundColor: '#0F172A',
+    bottom: 0,
+    justifyContent: 'center',
+    left: 0,
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    zIndex: 9999,
+  },
+  root: {
+    flex: 1,
+  },
+});
 
 export default registerRootComponent(App);
