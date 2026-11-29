@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { Server as SocketServer } from 'socket.io';
+import { registerAdmin } from './admin/index.js';
 import {
   generateJwtKeySet,
   InMemoryAuthStore,
@@ -17,6 +18,13 @@ import {
   type PasswordHasher
 } from './auth/index.js';
 import {
+  InMemoryAccessStore,
+  PrismaAccessStore,
+  registerAccessSlice,
+  type AccessStore
+} from './chats/index.js';
+import { OutboxWorker } from './events/outbox.js';
+import {
   FileVolume,
   InMemoryControlStore,
   InMemoryFileStore,
@@ -24,8 +32,15 @@ import {
   PrismaFileStore,
   registerFilesSlice
 } from './files/index.js';
-import { InMemoryAccessStore, PrismaAccessStore, registerAccessSlice } from './chats/index.js';
 import { InMemoryMessageStore, PrismaMessageStore, registerMessaging, type SqlClient } from './messages/index.js';
+import { registerPresence, type PresenceService } from './presence/index.js';
+import {
+  createPushOutboxHandlers,
+  InMemoryPushTargetStore,
+  PrismaPushTargetStore,
+  type PushSender,
+  type PushTargetStore
+} from './push/index.js';
 import { InMemoryRateLimitStore, PrismaRateLimitStore, type RateLimitStore } from './rate-limit/index.js';
 import { SessionSocketRegistry } from './sessions/index.js';
 
@@ -33,17 +48,22 @@ export interface Gateway {
   app: FastifyInstance;
   io: SocketServer;
   auth: AuthSlice;
+  presence: PresenceService;
+  outbox: OutboxWorker;
 }
 
 export interface GatewayOptions {
   logger?: boolean;
   db?: SqlClient;
   authStore?: AuthStore;
+  accessStore?: AccessStore;
   rateLimitStore?: RateLimitStore;
   jwtKeys?: JwtKeySet;
   hmacKey?: Uint8Array;
   hasher?: PasswordHasher;
   ciphertextRoot?: string;
+  pushSender?: PushSender;
+  presenceGraceMs?: number;
   startJobs?: boolean;
   now?: () => Date;
 }
@@ -52,12 +72,14 @@ const gatewayCleanups = new WeakMap<Gateway, () => Promise<void>>();
 
 const redactionPaths = [
   'req.headers.authorization',
+  'req.headers["x-reauth-token"]',
   'req.body.password',
   'req.body.currentPassword',
   'req.body.newPassword',
   'req.body.token',
   'req.body.accessToken',
   'req.body.refreshToken',
+  'req.body.reauthToken',
   'req.body.envelope.payload',
   'req.body.envelope.wraps',
   'req.body.payload',
@@ -112,10 +134,36 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
   const db: SqlClient | null = options.db ?? ownedPrisma;
   const jwtKeys = resolveJwtKeys(options, Boolean(db));
   const hmacKey = resolveHmacKey(options, jwtKeys);
+  const startJobs = options.startJobs ?? Boolean(db);
 
-  const authStore: AuthStore = options.authStore ?? (db ? new PrismaAuthStore(db) : new InMemoryAuthStore());
+  const authStore: AuthStore = options.authStore ?? (db ? new PrismaAuthStore(db) : new InMemoryAuthStore(now));
   const rateLimitStore: RateLimitStore =
     options.rateLimitStore ?? (db ? new PrismaRateLimitStore(db) : new InMemoryRateLimitStore());
+  const accessStore: AccessStore = options.accessStore ?? (db ? new PrismaAccessStore(db) : new InMemoryAccessStore());
+
+  if (authStore instanceof InMemoryAuthStore && accessStore instanceof InMemoryAccessStore) {
+    authStore.setHooks({
+      onAccountCreated(account, createdAt) {
+        accessStore.addUser({ id: account.user.id, displayName: account.user.displayName, createdAt });
+        accessStore.addDevice({
+          userId: account.user.id,
+          deviceId: account.device.key.deviceId,
+          keyVersion: account.device.key.keyVersion,
+          x25519Public: account.device.key.x25519Public,
+          ed25519Public: account.device.key.ed25519Public,
+          bundleSignature: account.device.key.bundleSignature,
+          displayName: account.device.displayName
+        });
+      },
+      onDeviceRevoked(userId, deviceId) {
+        accessStore.removeDevice(deviceId);
+        accessStore.bumpDeviceVersion(userId);
+      },
+      onUserDisabled(userId) {
+        accessStore.setUserActive(userId, false);
+      }
+    });
+  }
 
   const app = Fastify({
     bodyLimit: 256 * 1024,
@@ -160,7 +208,9 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
     transports: ['websocket'],
     allowUpgrades: false,
     serveClient: false,
-    maxHttpBufferSize: 8 * 1024
+    maxHttpBufferSize: 8 * 1024,
+    pingInterval: 10_000,
+    pingTimeout: 10_000
   });
 
   const sessionSockets = new SessionSocketRegistry(now);
@@ -193,17 +243,42 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
       .catch(() => next(rejectSocketAuth()));
   });
 
-  const messageStore = db ? new PrismaMessageStore(db) : new InMemoryMessageStore(async () => null);
+  const access = registerAccessSlice(app, {
+    tokens: auth.verifier,
+    store: accessStore,
+    reauth: auth.reauth,
+    limiter: auth.limiter,
+    now
+  });
+
+  const presence = registerPresence(app, {
+    io,
+    tokens: auth.verifier,
+    store: accessStore,
+    limiter: auth.limiter,
+    ...(options.presenceGraceMs !== undefined ? { graceMs: options.presenceGraceMs } : {}),
+    now
+  });
+
+  registerAdmin(app, {
+    tokens: auth.verifier,
+    store: authStore,
+    reauth: auth.reauth,
+    limiter: auth.limiter,
+    disconnector: sessionSockets,
+    now
+  });
+
+  const messageStore = db
+    ? new PrismaMessageStore(db)
+    : new InMemoryMessageStore(async (chatId) => {
+        const roster = await access.chats.getRoster(chatId);
+        return roster ? { membershipVersion: roster.membershipVersion, deviceVersions: roster.deviceVersions } : null;
+      });
   const fileStore = db ? new PrismaFileStore(db) : new InMemoryFileStore(messageStore as InMemoryMessageStore);
   const controlStore = db ? new PrismaControlStore(db) : new InMemoryControlStore(messageStore as InMemoryMessageStore);
   const ciphertextRoot =
     options.ciphertextRoot ?? process.env.CIPHERTEXT_ROOT ?? join(tmpdir(), 'whisperchat-ciphertext-local');
-
-  const access = registerAccessSlice(app, {
-    tokens: auth.verifier,
-    store: db ? new PrismaAccessStore(db) : new InMemoryAccessStore(),
-    now
-  });
 
   const messaging = registerMessaging(app, io, {
     tokens: auth.verifier,
@@ -221,7 +296,34 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
     volume: new FileVolume(ciphertextRoot),
     notifier: { notify: (events) => messaging.notify(events) },
     now,
-    startJobs: options.startJobs ?? Boolean(db)
+    startJobs
+  });
+
+  const pushTargets: PushTargetStore = db
+    ? new PrismaPushTargetStore(db)
+    : authStore instanceof InMemoryAuthStore && messageStore instanceof InMemoryMessageStore
+      ? new InMemoryPushTargetStore(messageStore, authStore)
+      : { listMessagePushTargets: async () => [] };
+  const outbox = new OutboxWorker({
+    store: messageStore,
+    handlers: createPushOutboxHandlers({
+      targets: pushTargets,
+      ...(options.pushSender ? { sender: options.pushSender } : {})
+    }),
+    now,
+    onError: (error) => app.log.error({ errName: error instanceof Error ? error.name : 'Error' }, 'outbox worker failed')
+  });
+
+  app.addHook('onReady', async () => {
+    if (startJobs) {
+      outbox.start();
+      sessionSockets.startSweep((sid, uid, did, at) => authStore.isSessionUsable(sid, uid, did, at), 5_000);
+    }
+  });
+  app.addHook('onClose', async () => {
+    await outbox.stop();
+    presence.close();
+    sessionSockets.close();
   });
 
   io.on('connection', (socket) => {
@@ -231,12 +333,18 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
       return;
     }
     const expiresAtMs = claims.expiresAt * 1000;
-    sessionSockets.track(socket, claims.sessionId, expiresAtMs);
+    sessionSockets.track(socket, claims.sessionId, expiresAtMs, {
+      userId: claims.userId,
+      deviceId: claims.deviceId
+    });
+    presence.onConnect(socket, claims.userId);
     socket.emit('session.expiring', { expiresAt: expiresAtMs });
   });
 
-  const gateway: Gateway = { app, io, auth };
+  const gateway: Gateway = { app, io, auth, presence, outbox };
   gatewayCleanups.set(gateway, async () => {
+    await outbox.stop();
+    presence.close();
     sessionSockets.close();
     if (ownedPrisma) await ownedPrisma.$disconnect();
   });

@@ -592,4 +592,49 @@ export class PrismaAccessStore implements AccessStore {
     );
     return rows.map((row) => ({ invite: toInvite(row), chatName: row.chatName, inviterName: row.inviterName }));
   }
+
+  async listPresencePeers(userId: string): Promise<string[]> {
+    const rows = await this.db.$queryRawUnsafe<Array<{ peerId: string }>>(
+      `SELECT DISTINCT peer_id AS "peerId" FROM (
+         SELECT CASE WHEN f."requesterId" = $1::uuid THEN f."recipientId"::text ELSE f."requesterId"::text END AS peer_id
+           FROM "Friendship" f
+           JOIN "User" u ON u."id" = CASE WHEN f."requesterId" = $1::uuid THEN f."recipientId" ELSE f."requesterId" END
+          WHERE f."status" = 'ACCEPTED'
+            AND (f."requesterId" = $1::uuid OR f."recipientId" = $1::uuid)
+            AND u."disabledAt" IS NULL AND u."deletedAt" IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM "Block" b
+               WHERE (b."ownerId" = $1::uuid AND b."targetId" = u."id")
+                  OR (b."ownerId" = u."id" AND b."targetId" = $1::uuid)
+            )
+         UNION
+         SELECT m2."userId"::text AS peer_id
+           FROM "Membership" m1
+           JOIN "Chat" c ON c."id" = m1."chatId"
+           JOIN "Membership" m2 ON m2."chatId" = m1."chatId" AND m2."userId" <> m1."userId"
+           JOIN "User" u ON u."id" = m2."userId"
+          WHERE m1."userId" = $1::uuid AND m1."leftAt" IS NULL
+            AND m2."leftAt" IS NULL
+            AND c."dissolvedAt" IS NULL
+            AND u."disabledAt" IS NULL AND u."deletedAt" IS NULL
+            AND (
+              c."type" <> 'DIRECT'
+              OR NOT EXISTS (
+                SELECT 1 FROM "Block" b
+                 WHERE (b."ownerId" = m1."userId" AND b."targetId" = m2."userId")
+                    OR (b."ownerId" = m2."userId" AND b."targetId" = m1."userId")
+              )
+            )
+       ) peers`,
+      userId
+    );
+    return rows.map((r) => r.peerId);
+  }
+
+  async filterPresenceTargets(viewerId: string, targetIds: readonly string[]): Promise<string[]> {
+    if (targetIds.length === 0) return [];
+    const allowed = new Set(await this.listPresencePeers(viewerId));
+    allowed.add(viewerId);
+    return targetIds.filter((id) => allowed.has(id));
+  }
 }

@@ -23,6 +23,30 @@ const SERVER_EVENTS = ['presence.changed', 'session.revoked', 'session.expiring'
 const CURSOR_PATTERN = /^(0|[1-9][0-9]*)$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const serverEventListeners = new Set();
+
+export const subscribeServerEvents = (listener) => {
+  if (typeof listener !== 'function') {
+    return () => {};
+  }
+
+  serverEventListeners.add(listener);
+
+  return () => {
+    serverEventListeners.delete(listener);
+  };
+};
+
+export const emitServerEvent = (name, payload) => {
+  serverEventListeners.forEach((listener) => {
+    try {
+      listener(name, payload);
+    } catch (error) {
+      // listener failure must not break other subscribers
+    }
+  });
+};
+
 const loadSocketIo = () => {
   // eslint-disable-next-line global-require
   const moduleRef = require('socket.io-client');
@@ -302,6 +326,8 @@ export const createRealtimeClient = (options = {}) => {
     if (typeof onServerEvent === 'function') {
       onServerEvent(name, payload);
     }
+
+    emitServerEvent(name, payload);
   };
 
   // socket.io calls this before every (re)connect attempt, so a refreshed token is picked up.

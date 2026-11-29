@@ -388,4 +388,40 @@ export class InMemoryAccessStore implements AccessStore {
       }))
       .sort((a, b) => b.invite.createdAt.getTime() - a.invite.createdAt.getTime() || byId(a.invite, b.invite));
   }
+
+  async listPresencePeers(userId: string): Promise<string[]> {
+    const peers = new Set<string>();
+    const isBlockedEitherWay = (a: string, b: string): boolean =>
+      this.state.blocks.has(blockKey(a, b)) || this.state.blocks.has(blockKey(b, a));
+
+    for (const f of this.state.friendships.values()) {
+      if (f.status !== 'accepted') continue;
+      const other = f.requesterId === userId ? f.recipientId : f.recipientId === userId ? f.requesterId : null;
+      if (other && this.state.users.get(other)?.active && !isBlockedEitherWay(userId, other)) {
+        peers.add(other);
+      }
+    }
+
+    const myChats = new Set<string>();
+    for (const m of this.state.members.values()) {
+      if (m.userId === userId && m.leftAt === null) {
+        const chat = this.state.chats.get(m.chatId);
+        if (chat && chat.dissolvedAt === null) myChats.add(m.chatId);
+      }
+    }
+    for (const m of this.state.members.values()) {
+      if (!myChats.has(m.chatId) || m.leftAt !== null || m.userId === userId) continue;
+      const chat = this.state.chats.get(m.chatId);
+      if (!chat || !this.state.users.get(m.userId)?.active) continue;
+      if (chat.type === 'direct' && isBlockedEitherWay(userId, m.userId)) continue;
+      peers.add(m.userId);
+    }
+    return [...peers];
+  }
+
+  async filterPresenceTargets(viewerId: string, targetIds: readonly string[]): Promise<string[]> {
+    const allowed = new Set(await this.listPresencePeers(viewerId));
+    allowed.add(viewerId);
+    return targetIds.filter((id) => allowed.has(id));
+  }
 }

@@ -2,7 +2,7 @@
 
 Người làm giúp: suThyy — ngày 29/11/2026
 
-> Tài liệu này bàn giao phần **ưu tiên 1** của Lát 3 (quản lý bạn bè, chặn, chat 1-1, nhóm chat, phân quyền server RBAC & chống IDOR) để Quân nắm rõ cách hoạt động, tự chạy kiểm thử, tự demo Q1/Q4/Q5, trả lời câu hỏi giảng viên và tiếp tục hoàn thiện các phần còn lại.
+> Tài liệu này bàn giao phần đã làm giúp của Lát 3 — **Đợt 1** (bạn bè, chặn, chat 1-1, nhóm chat, phân quyền server RBAC & chống IDOR) và **Đợt 2** (rate limit Lát 3, presence Online/Offline, màn hình & API Admin, push notification generic `"Có tin nhắn mới"`, Caddy TLS 1.2/1.3 + HSTS, `FLAG_SECURE` toàn app, hardening manifest + checklist, script Demo b tự động, smoke test stack thật) — để Quân nắm rõ cơ chế, tự chạy kiểm thử, tự demo Q1–Q6/Q8/Q9, trả lời câu hỏi giảng viên và tiếp tục hoàn thiện các phần còn lại.
 
 ---
 
@@ -17,10 +17,66 @@ Người làm giúp: suThyy — ngày 29/11/2026
 | **Integration test PostgreSQL thật** | T-10, T-15 | Kiểm chứng raw SQL, khóa dòng (`FOR UPDATE` / `FOR SHARE` / advisory lock), đua tranh 10 thành viên, bàn giao roster sang luồng gửi tin Lát 2 | `server/test/access-store.pg.test.ts` (đã thêm vào `test:pg` trong `server/package.json`) | `cd server && npm run test:pg` (cần `TEST_DATABASE_URL`) |
 | **API client & Màn hình App (F2 + Nhóm)** | T-11 (phần friends/groups) | Gọi REST kèm Bearer token, bỏ Firebase ở màn xã hội; màn tìm user, màn bạn bè/lời mời/chặn, màn tạo nhóm, màn thông tin chat hiện thành viên + nút theo `myRole` | `src/api/friendsApi.js`, `src/api/groupsApi.js`, `src/screens/Users.js`, `src/screens/Friends.js`, `src/screens/Group.js`, `src/screens/ChatInfo.js` | `npx jest --runInBand tests/client/friends` |
 
-> **Đấu nối vào file dùng chung (đã làm):**
-> - `server/src/app.ts` đã gọi `registerAccessSlice(...)` (store Prisma khi có DB, in-memory khi test) và truyền `access.chats` thay cho `emptyChats` vào `registerMessaging` / `registerFilesSlice`. Chưa truyền `reauth`, nên `transfer-owner` và `dissolve` hiện trả 403 `REAUTH_REQUIRED` (xem mục 6).
-> - `src/App.js` đã khai báo `<Stack.Screen name="Friends" ... />` trong `MainStack`; nút `navigation.navigate('Friends')` ở `Users.js` hoạt động.
-> - `src/screens/Settings.js` hiện vẫn là giao diện cài đặt gốc (Profile, Account, Help, About, Invite a friend); chưa gắn lối vào màn Admin (thuộc phần Quân làm ở mục 6).
+> **Đấu nối vào file dùng chung (cập nhật sau Đợt 2):**
+> - `server/src/app.ts` đã gọi `registerAccessSlice(...)` (truyền đủ `auth.reauth` và `auth.limiter`, mở hoàn chỉnh `transfer-owner` & `dissolve`), `registerPresence(...)`, `registerAdmin(...)`, cấu hình Socket.IO `pingInterval: 10_000` / `pingTimeout: 10_000` và khởi chạy `OutboxWorker` gửi push generic qua `createPushOutboxHandlers`.
+> - `src/App.js` đã gọi `usePreventScreenCapture()`, khai báo đủ các màn `Friends`, `Devices`, `Admin` trong `MainStack`, truyền `peerUserId` cho `ChatHeader`, và `src/screens/Settings.js` đã gắn lối vào **Admin** (chỉ hiện khi `user?.globalRole === 'admin'`).
+
+---
+
+## Đợt 2 — đã làm giúp thêm (29/11/2026)
+
+| Việc | Cơ chế / Demo | File chính | Lệnh test / demo |
+|---|---|---|---|
+| **Rate limit toàn bộ route Lát 3** | **S9**: áp `RateLimiter` (PostgreSQL `RateBucket` + `HMAC-SHA256`, trả `429` + `Retry-After`) cho đủ route `/users`, `/friends`, `/friend-requests`, `/blocks`, `/chats`, `/groups`, `/presence`, `/devices/:id/push-token`, `/admin/*` | `server/src/rate-limit/limiter.ts`<br>`server/src/policy/http.ts`<br>`server/src/{friends,chats,groups,presence,admin,devices}/service.ts`<br>`server/src/app.ts` | `cd server && npx vitest run test/p2-ratelimit-l3.test.ts` |
+| **Presence Online/Offline** | **F6 / Q2**: theo dõi socket theo user, `pingInterval: 10s` / `pingTimeout: 10s` + grace period `10s`; `GET /v1/presence?userIds=...` (≤10 UUID, lọc quyền từng target chỉ trả bạn `accepted` hoặc người chung chat active); phát `presence.changed` tới peers hợp lệ; hiển thị Online/Offline trên `ChatHeader` & `Friends` | `server/src/presence/index.ts`, `routes.ts`, `service.ts`<br>`server/src/app.ts`<br>`src/api/presenceApi.js`, `src/realtime/presenceStore.js`, `src/realtime/socketClient.js`<br>`src/components/ChatHeader.js`, `src/screens/Friends.js` | `cd server && npx vitest run test/p2-presence.test.ts`<br>`npx jest --runInBand tests/client/p2-devices-presence.test.js` |
+| **Admin Audit & Khóa User** | **S8 / Q6**: `GET /v1/admin/audit` (phân trang cursor, kiểm `User.globalRole === 'ADMIN'` trong DB, user thường → `403`), `POST /v1/admin/users/:userId/disable` (cần `reauthToken` ≤5 phút + lý do 3–300 ký tự, cấm tự khóa sole admin, thu hồi hết phiên & ngắt socket ngay); script cấp quyền `make-admin.mjs`; màn `Admin.js` + mục `Admin` trên `Settings.js` (đọc `globalRole` từ `GET /v1/me` theo contract `1.4.0`) | `server/src/admin/index.ts`, `routes.ts`, `service.ts`<br>`server/scripts/make-admin.mjs`<br>`src/api/adminApi.js`, `src/screens/Admin.js`, `src/screens/Settings.js`, `src/App.js` | `cd server && npx vitest run test/p2-admin.test.ts`<br>`npx jest --runInBand tests/client/p2-admin-push.test.js` |
+| **Push Notification generic (`"Có tin nhắn mới"`)** | **F6 / Q3 (phần code server + app)**: `PUT/DELETE /v1/devices/:deviceId/push-token` (chỉ thiết bị `APPROVED` của chính mình); `OutboxWorker` gửi qua `expo-server-sdk` đúng payload chung `"Có tin nhắn mới"` (`data: { kind: "sync" }`, không lộ nội dung/người gửi/chatId); app tự đăng ký/gỡ Expo push token khi đăng nhập/đăng xuất; `app.config.js` gắn `googleServicesFile` có điều kiện *(chạy thật cần `google-services.json` + service account FCM + `eas credentials`)* | `server/src/push/index.ts`, `sender.ts`, `store.ts`<br>`server/src/devices/routes.ts`, `service.ts`<br>`server/src/app.ts`<br>`src/services/notificationService.js`, `src/platform/security/authSession.js`, `app.config.js` | `cd server && npx vitest run test/p2-push.test.ts`<br>`npx jest --runInBand tests/client/p2-admin-push.test.js` |
+| **Caddy chỉ TLS 1.2/1.3 + HSTS** | **S3 / Q8**: khóa `protocols tls1.2 tls1.3`, header `Strict-Transport-Security "max-age=31536000"`, `X-Content-Type-Options nosniff`, `Referrer-Policy no-referrer`, gỡ `-Server`, `auto_https off`, không mở cổng HTTP | `infra/Caddyfile` | Xem lệnh `curl` mục Q8 bên dưới & kết quả chạy thật tại `docs/plan/p2-stack-smoke.md` |
+| **`FLAG_SECURE` toàn app** | **A2 / Q9**: gọi `usePreventScreenCapture()` (từ `expo-screen-capture`) ở gốc `src/App.js` chặn chụp/quay màn hình toàn ứng dụng, kết hợp `PrivacyCover` che màn hình khi vào nền | `src/App.js` | Kiểm tra trên máy Android thật (chụp màn hình / mở Recent Apps) |
+| **Hardening Manifest & Checklist** | **A2 / Q11 (phần cấu hình & tài liệu)**: Expo plugin đặt `allowBackup="false"`, sinh `data_extraction_rules.xml` & `backup_rules.xml` loại trừ toàn bộ, `usesCleartextTraffic="false"`, `exported="false"` cho component ngoài launcher, `android.enableMinifyInReleaseBuilds=true`; tài liệu checklist quyền & lệnh kiểm chứng release | `plugins/withAndroidHardening.js`<br>`app.config.js`<br>`docs/security/manifest-checklist.md` | Đối chiếu sau prebuild & build release theo `docs/security/manifest-checklist.md` mục 5.3 |
+| **Demo b — IDOR & RBAC tự động** | **S8 / Q4**: script hoàn chỉnh cả `--self-test` (in-process) và `--demo-only` (chạy gateway HTTPS qua guard, tự redact report), kiểm 404 đồng nhất, không lộ ciphertext/tệp, RBAC nhóm và `/v1/admin/audit` → `403` | `security-demo/b-idor/run.js`, `self-test.mjs`, `README.md` | `node security-demo/b-idor/run.js --self-test` |
+| **Smoke test stack thật** | Dựng Docker Compose (`db` + `gateway` + `proxy`), chạy migration, xác minh TLS 1.2/1.3 + từ chối TLS 1.1 + HSTS + chặn HTTP + đăng ký/đăng nhập/`GET /v1/me` thật qua HTTPS | `docs/plan/p2-stack-smoke.md`<br>`scripts/smoke-auth.mjs` | `$env:NODE_EXTRA_CA_CERTS="infra/public/ca.crt"; node server/node_modules/tsx/dist/cli.mjs scripts/smoke-auth.mjs --base-url=https://localhost:8443/v1` |
+
+### Giải thích nhanh cơ chế mới & cách demo (Q2, Q3, Q4, Q6, Q8, Q9)
+
+- **Rate limit cho toàn bộ route Lát 3 (S9)**: mọi service Lát 3 đều tiêu thụ token bucket trên PostgreSQL (`RateBucket`, khóa băm `HMAC-SHA256`), ví dụ `GET /users` (`20/phút/uid` + `60/phút/IP`), `POST /friend-requests` (`10/giờ/uid` + `3/ngày/cặp`), `PUT/DELETE /blocks` (`10/phút/uid`), `POST /chats/direct` (`10/phút/uid`), `POST /groups` (`5/giờ/uid`), `POST /groups/:id/invites` (`20/giờ/chat`), `GET /presence` (`30/phút/device`), `PUT/DELETE /push-token` (`10/giờ/device`), `GET /admin/audit` (`30/phút/admin`), `POST /admin/users/:id/disable` (`5/phút/admin`). Vượt ngưỡng trả `429 RATE_LIMITED` + header `Retry-After`.
+- **Demo Q2 (Presence Online/Offline, F6)**:
+  - *Cơ chế*: Socket.IO cấu hình `pingInterval: 10_000`, `pingTimeout: 10_000` (phát hiện rớt mạng ≤20s) cộng `PRESENCE_GRACE_MS = 10_000` (tổng ≤30s tránh nhấp nháy khi chuyển mạng). `PresenceService` chỉ trả và phát `presence.changed` cho bạn bè `accepted` hoặc thành viên chung chat active — người lạ hỏi `GET /v1/presence` sẽ bị lọc bỏ. Phía app, `presenceStore.js` nhận `presence.changed` + gọi `GET /v1/presence` (tự tách batch ≤10 UUID) để hiển thị chấm xanh/xám `Online`/`Offline` trên `ChatHeader` và `Friends`.
+  - *Cách demo*: mở chat 1-1 An–Bình trên 2 máy (hoặc màn `Friends`) thấy Bình **Online** → bật chế độ máy bay trên máy Bình → trong vòng `≤ 30s` máy An chuyển sang **Offline**; tắt chế độ máy bay → quay lại **Online**.
+- **Demo Q3 (Push Notification generic `"Có tin nhắn mới"`, F6)**:
+  - *Cơ chế*: khi đăng nhập/khôi phục phiên, `authSession.js` gọi `registerDevicePushToken` (`src/services/notificationService.js`) lấy Expo push token và gửi `PUT /v1/devices/:deviceId/push-token` (gỡ bằng `DELETE` lúc đăng xuất). Khi có tin nhắn mới hoặc lệnh thu hồi, `OutboxWorker` chạy `createPushOutboxHandlers` → `buildGenericPushMessages` dựng payload cố định `{ title: "WhisperChat", body: "Có tin nhắn mới", data: { kind: "sync" } }` rồi gửi qua `ExpoPushSender` (`expo-server-sdk`). Không có nội dung tin nhắn, tên người gửi hay `chatId` trong push để màn hình khóa không lộ thông tin.
+  - *Lưu ý chạy thật*: code server và app đã xong (có test tự động), nhưng để điện thoại thật nhận được push cần hoàn tất cấu hình FCM ở mục 6.1 (`google-services.json`, service account key FCM, `eas credentials` và đặt `EXPO_ACCESS_TOKEN` hoặc `EXPO_PUSH_ENABLED=true` khi chạy gateway).
+- **Demo Q4 (Demo b — IDOR & RBAC, S8)**:
+  - Chạy nhanh không cần Docker: `node security-demo/b-idor/run.js --self-test` (kiểm 404 đồng nhất giữa chat thật của An–Bình và ID giả, không lộ `envelope`/`ciphertext`/tệp `WCFILE1`, `member` đổi tên/kick bị `403`, thành viên bị kick đọc roster/messages nhận `404`, user thường gọi `/v1/admin/audit` nhận `403`).
+  - Chạy vào gateway HTTPS thật qua guard:
+    ```powershell
+    $env:NODE_EXTRA_CA_CERTS = "infra/public/ca.crt"
+    $env:WC_DEMO_TOKEN_C = "<ACCESS_JWT_CUA_CHI>"
+    node security-demo/b-idor/run.js --demo-only --base-url=https://whisperchat.lan:8443/v1 `
+      --chat-id=<CHAT_AB_UUID> --message-id=<MSG_UUID> --attachment-id=<ATT_UUID>
+    ```
+- **Demo Q6 (Màn hình Admin — Audit Log & Khóa User, S8)**:
+  - *Cơ chế*: cấp vai trò admin từ phía hạ tầng bằng `node server/scripts/make-admin.mjs <email>` (trong container gateway hoặc terminal có `DATABASE_URL`). Server kiểm tra `User.globalRole === 'ADMIN'` trực tiếp trong DB ở cả `GET /v1/admin/audit` và `POST /v1/admin/users/:userId/disable` (không tin claim từ client). Khóa user bắt buộc có `reauthToken` ≤5 phút + lý do 3–300 ký tự, cấm tự khóa nếu là admin duy nhất (`403 SOLE_ADMIN`), đồng thời thu hồi toàn bộ `Session`/`RefreshToken` và ngắt mọi socket của user đó ngay lập tức. Trên app, `Settings.js` hiện mục **Admin** khi `user?.globalRole === 'admin'` (lấy từ `GET /v1/me` theo contract `1.4.0` — cần đảm bảo bản server chạy demo đã đồng bộ field `globalRole` của `1.4.0`); `Admin.js` xem nhật ký audit có phân trang `nextCursor` và form khóa user kèm bước nhập lại mật khẩu lấy `reauthToken`.
+  - *Cách demo*: chạy `docker compose exec gateway node scripts/make-admin.mjs admin@demo.local` → đăng nhập tài khoản admin mở **Settings → Admin** xem danh sách sự kiện audit (chỉ có metadata, không có mật khẩu/token/plaintext) → nhập UUID của Chi + lý do → nhập lại mật khẩu xác nhận → máy Chi bị đăng xuất ngay lập tức; chứng minh thêm admin gọi đọc chat An–Bình vẫn nhận `404` và không giải mã được tin.
+- **Demo Q8 (Caddy chỉ TLS 1.2/1.3 + HSTS, S3)**:
+  - *Cơ chế*: `infra/Caddyfile` đặt `protocols tls1.2 tls1.3`, `Strict-Transport-Security "max-age=31536000"`, `X-Content-Type-Options nosniff`, `Referrer-Policy no-referrer`, `-Server`, `auto_https off`; chỉ publish cổng `8443`, không mở HTTP cổng 80.
+  - *Cách demo (đã chạy thành công và ghi log tại `docs/plan/p2-stack-smoke.md`)*:
+    ```powershell
+    # 1. Thử TLS 1.1 -> bị từ chối handshake (exit code 35)
+    curl.exe -sS --noproxy "*" --ssl-no-revoke --cacert infra/public/ca.crt `
+      --resolve whisperchat.local:8443:127.0.0.1 --tlsv1.1 --tls-max 1.1 `
+      https://whisperchat.local:8443/v1/health
+
+    # 2. Soi header HSTS và các header bảo mật
+    curl.exe -sS --noproxy "*" --ssl-no-revoke --cacert infra/public/ca.crt `
+      --resolve whisperchat.local:8443:127.0.0.1 -I https://whisperchat.local:8443/v1/health
+
+    # 3. Gửi HTTP thường -> 400 Bad Request ("Client sent an HTTP request to an HTTPS server")
+    curl.exe -sS --noproxy "*" -i http://127.0.0.1:8443/v1/health
+    ```
+- **Demo Q9 (`FLAG_SECURE` toàn app, A2)**:
+  - *Cơ chế*: `src/App.js` gọi hook `usePreventScreenCapture()` (`expo-screen-capture`) ngay tại root component `App`, đặt `FLAG_SECURE` cho toàn bộ ứng dụng, kết hợp `PrivacyCover` phủ màu tối ngay khi app rơi vào `inactive`/`background`.
+  - *Cách demo trên máy Android thật*: mở đoạn chat có tin nhắn → bấm chụp màn hình hoặc quay màn hình hệ thống (Android chặn chụp hoặc ảnh ra màu đen) → bấm nút **Recent Apps** (cửa sổ xem trước của WhisperChat bị che).
 
 ---
 
@@ -226,9 +282,21 @@ npx eslint src/api/friendsApi.js src/api/groupsApi.js src/screens/Users.js src/s
      ```
    - Quay lại máy **Bình** trên app: bấm **Xóa** cạnh Chi → xác nhận → Chi bị kick thành công. Kiểm chứng trên máy Chi hoặc bằng `curl`: Chi gọi `GET /v1/chats/$GROUP_ID/roster` bị trả **`404`**, và tin mới An gửi sau đó không còn bọc khóa cho Chi.
 
-### 4.3 Demo Q4 — Chống IDOR bằng `curl` thủ công
+### 4.3 Demo Q4 — Chống IDOR (Demo b tự động & `curl` bổ sung)
 
-> Script tự động `security-demo/b-idor/run.js` là phần còn lại Quân cần hoàn thiện. Trong lúc chưa xong script, có thể demo trực tiếp Q4 bằng các lệnh `curl` sau với **Chi** là người ngoài cuộc trò chuyện của **An–Bình**:
+> **Cập nhật Đợt 2:** Script tự động `security-demo/b-idor/run.js` đã hoàn thiện cả `--self-test` và `--demo-only` (xem mục **Đợt 2** ở trên và `security-demo/b-idor/README.md`):
+> ```powershell
+> # Chạy tự kiểm chứng in-process (không cần Docker)
+> node security-demo/b-idor/run.js --self-test
+>
+> # Chạy vào gateway HTTPS thật qua guard
+> $env:NODE_EXTRA_CA_CERTS = "infra/public/ca.crt"
+> $env:WC_DEMO_TOKEN_C = "<ACCESS_JWT_CUA_CHI>"
+> node security-demo/b-idor/run.js --demo-only --base-url=https://whisperchat.lan:8443/v1 `
+>   --chat-id=<CHAT_AB_UUID> --message-id=<MSG_UUID> --attachment-id=<ATT_UUID>
+> ```
+
+Nếu giảng viên muốn soi từng request bằng `curl` trực tiếp (với **Chi** là người ngoài cuộc trò chuyện của **An–Bình**):
 
 ```powershell
 $BASE = "https://whisperchat.lan:8443/v1"
@@ -249,9 +317,10 @@ curl.exe --cacert infra/public/ca.crt -i -X PATCH "$BASE/groups/$GROUP_AB" `
 
 # 5. Chi thử đọc lịch sử tin nhắn chat An-Bình -> 404
 curl.exe --cacert infra/public/ca.crt -i "$BASE/chats/$CHAT_AB/messages" -H "Authorization: Bearer $TOKEN_CHI"
-```
 
-*(Sau khi Quân làm xong module Admin ở mục 6, bổ sung thêm 1 lệnh: user thường gọi `GET $BASE/admin/audit` → **`403`**).*
+# 6. User thường (Chi) thử gọi route quản trị -> 403 FORBIDDEN
+curl.exe --cacert infra/public/ca.crt -i "$BASE/admin/audit" -H "Authorization: Bearer $TOKEN_CHI"
+```
 
 ---
 
@@ -291,88 +360,63 @@ curl.exe --cacert infra/public/ca.crt -i "$BASE/chats/$CHAT_AB/messages" -H "Aut
 
 ## 6. CÒN LẠI — Quân phải làm
 
-Danh sách toàn bộ công việc còn lại của Lát 3 kèm hướng làm và file gợi ý:
+> **Các mục đã xong ở Đợt 2 (đã gạch khỏi danh sách còn lại):**
+> - ~~Truyền `reauth` & `limiter` vào `registerAccessSlice` trong `server/src/app.ts`~~
+> - ~~Áp Rate Limit cho toàn bộ route Lát 3 (`server/src/rate-limit/limiter.ts`, `server/test/p2-ratelimit-l3.test.ts`)~~
+> - ~~Presence Online/Offline server + app (`server/src/presence/`, `src/realtime/presenceStore.js`, `ChatHeader.js`, `Friends.js`)~~
+> - ~~Push Notification phần code server + app (`server/src/push/`, `PUT/DELETE /devices/:id/push-token`, `src/services/notificationService.js`, `app.config.js`)~~ *(chỉ còn phần cấu hình hạ tầng FCM thật ở 6.1 bên dưới)*
+> - ~~Caddy chỉ TLS 1.2/1.3 + HSTS, tắt HTTP (`infra/Caddyfile`, đã smoke-test tại `docs/plan/p2-stack-smoke.md`)~~
+> - ~~Script Demo b — IDOR tự động (`security-demo/b-idor/run.js` có `--self-test` & `--demo-only`)~~
+> - ~~Module & màn hình Admin (`server/src/admin/`, `server/scripts/make-admin.mjs`, `src/screens/Admin.js`, `Settings.js`, `App.js`)~~
+> - ~~`FLAG_SECURE` toàn app (`usePreventScreenCapture()` trong `src/App.js`)~~
+> - ~~Plugin hardening Manifest & tài liệu checklist (`plugins/withAndroidHardening.js`, `docs/security/manifest-checklist.md`)~~ *(còn bước build release R8 + ký keystore + soi merged manifest thật ở 6.4 bên dưới)*
 
-### 6.0 Đấu nối (đã làm) và phần còn thiếu
-- `server/src/app.ts` và `src/App.js` đã được đấu nối (xem lưu ý ở mục 1).
-- Còn thiếu: truyền `reauth` verifier (khi Lát 1 có `POST /auth/reauth`) vào `registerAccessSlice` để mở `transfer-owner` và `dissolve`.
+**Những việc thật sự còn lại Quân cần hoàn thiện:**
 
-### 6.1 Presence Online/Offline (F6, Q2)
-- **Server** (`server/src/presence/` + gắn vào `server/src/app.ts`):
-  - Cấu hình Socket.IO `pingInterval: 10_000`, `pingTimeout: 10_000` (để phát hiện mất mạng trong ≤30 giây) và grace period 10 giây khi disconnect rõ ràng.
-  - Theo dõi trạng thái user online khi có ≥1 socket đã xác thực còn active (tận dụng `SessionSocketRegistry` ở `server/src/sessions/`).
-  - Thêm route `GET /v1/presence?userIds=...` (tối đa 10 userId/lần; **kiểm quyền từng target**: chỉ trả trạng thái của bạn bè `accepted` hoặc người chung chat active).
-  - Phát sự kiện Socket.IO `presence.changed` `{ userId, online, lastSeen }` chỉ tới bạn bè/thành viên chung chat; không cho client tự khai `userId` presence.
-- **App**: lắng nghe `presence.changed` ở `src/realtime/` và hiển thị trạng thái Online/Offline trên `src/components/ChatHeader.js` hoặc `src/screens/Chats.js`.
-
-### 6.2 Push Notification FCM (F6, Q3)
-- **Hạ tầng Firebase & Expo (làm đúng thứ tự sau)**:
+### 6.1 Cấu hình FCM thật cho Push Notification (F6, Q3)
+- Code server (`server/src/push/`) và app (`src/services/notificationService.js`, `app.config.js`) đã xong. Để điện thoại thật nhận được push `"Có tin nhắn mới"`, làm đúng thứ tự:
   1. Firebase project **`whisperchat-aef27`** đã tạo sẵn app Android **`com.whisperchat.app`** (khớp `expo.android.package` trong `app.config.js`).
-  2. Xin owner file **`google-services.json`**, đặt ở **thư mục gốc repo** (`./google-services.json`). File này đã có trong `.gitignore`, **tuyệt đối không commit**.
-  3. Mở `app.config.js`, thêm dòng `googleServicesFile: './google-services.json'` vào trong block `expo.android`.
-  4. Trên Firebase Console → **Project settings → Service accounts** → bấm **Generate new private key** để tạo file JSON service account key (**BÍ MẬT tuyệt đối, không commit vào repo**).
-  5. Tải service account key lên Expo bằng lệnh **`eas credentials`** (chọn Android → Push Notifications → FCM V1).
-- **App (`src/services/notificationService.js`)**:
-  - Sau khi đăng nhập thành công và xin quyền thông báo, gọi `Notifications.getExpoPushTokenAsync(...)` lấy Expo push token rồi gửi lên gateway qua **`PUT /v1/devices/:id/push-token`**. Khi đăng xuất hoặc thu hồi thiết bị thì gọi `DELETE /v1/devices/:id/push-token`.
-- **Server (`server/src/push/` + route `PUT/DELETE /v1/devices/:id/push-token`)**:
-  - Cột `Device.pushProvider` và `Device.pushToken` đã có sẵn trong `server/prisma/schema.prisma`; gói `expo-server-sdk` đã cài sẵn trong `server/package.json`.
-  - Route `PUT/DELETE /v1/devices/:id/push-token` chỉ cho phép trên thiết bị đang active của chính người gọi.
-  - Worker tiêu thụ job push từ `OutboxJob` và gửi qua `expo-server-sdk` với **payload chung `"Có tin nhắn mới"`** — không đưa nội dung tin nhắn, tên file hay thông tin nhạy cảm vào push để màn hình khóa không lộ nội dung.
+  2. Xin owner file **`google-services.json`**, đặt ở **thư mục gốc repo** (`./google-services.json`). File này đã có trong `.gitignore`, **tuyệt đối không commit** (`app.config.js` tự động nhận khi file tồn tại).
+  3. Trên Firebase Console → **Project settings → Service accounts** → bấm **Generate new private key** để tạo file JSON service account key (**BÍ MẬT tuyệt đối, không commit vào repo**).
+  4. Tải service account key lên Expo bằng lệnh **`eas credentials`** (chọn Android → Push Notifications → FCM V1).
+  5. Khi chạy gateway thật, cấu hình `EXPO_ACCESS_TOKEN` (hoặc `EXPO_PUSH_ENABLED=true`) để `ExpoPushSender` gửi push ra Expo Push Service, rồi kiểm thử thực tế kịch bản Q3 trên máy thật (đưa app vào nền / vuốt tắt app → gửi tin → nhận thông báo `"Có tin nhắn mới"` không lộ nội dung).
 
-### 6.3 Caddy TLS 1.2/1.3 + HSTS (S3, Q8)
-- Sửa `infra/Caddyfile` (hiện mới có `tls ...` và header cơ bản, chưa khóa phiên bản TLS và chưa có HSTS):
-  - Thêm block `tls /etc/caddy/certs/server.crt /etc/caddy/secrets/server.key { protocols tls1.2 tls1.3 }`.
-  - Thêm `Strict-Transport-Security "max-age=31536000; includeSubDomains"` trong block `header`.
-  - Đảm bảo không mở cổng `http://` cleartext.
-- Kiểm chứng Q8: `curl --tlsv1.1 https://whisperchat.lan:8443/v1/health` bị từ chối; `curl -I ...` có header `Strict-Transport-Security`; gọi `http://` không phục vụ.
-
-### 6.4 Demo f — MITM & Certificate Pinning (S3, Q7)
-- `plugins/withNetworkSecurity.js` đã cài `<pin-set>` cho domain gateway (cấm cleartext, không tin user CA ở release, có biến build-time `WHISPERCHAT_PIN_TEST_OVERRIDE` cho negative test).
-- Hoàn thiện script & hướng dẫn tại `security-demo/f-mitm-pinning/run.js` và `security-demo/f-mitm-pinning/README.md`.
-- Chuẩn bị 2 bản APK (1 bản *control* không pin + cài CA proxy để chứng minh Burp/mitmproxy bắt được traffic, 1 bản *release* có pin) để demo Q7 chứng minh cả REST lẫn WSS bị chặn với lỗi `Pin verification failed`.
-
-### 6.5 Script Demo b — IDOR tự động (S8, Q4)
-- Hoàn thiện `security-demo/b-idor/run.js` (hiện đang là skeleton trả exit code 3 `notImplemented`) bám đúng guard trong `security-demo/lib/guard.js` (`--demo-only`, allowlist host, redact output):
-  - Mallory (Chi) đọc `GET /chats/:id/roster`, `GET /chats/:id/messages`, `GET /chats/:id/messages/:mid`, `GET /attachments/:id`, `GET /groups/:id/members` của An–Bình → assert `404` và không rò dữ liệu.
-  - Mallory gửi socket event trái phép / `sync.request` lạ → assert bị reject.
-  - Thành viên đã bị kick đọc history nhóm → assert `404`.
-  - User thường gọi `/v1/admin/audit` → assert `403`.
-  - Lưu kết quả JSON đã redact vào `docs/security/evidence/`.
-
-### 6.6 Màn hình Admin + khóa user (S8, Q6)
-- **Server (`server/src/admin/`)**:
-  - `GET /v1/admin/audit`: kiểm tra `User.globalRole === 'ADMIN'` trực tiếp trong DB (không tin claim client); trả danh sách `AuditEvent` metadata (không token/mật khẩu/plaintext); user thường gọi → `403`.
-  - `POST /v1/admin/users/:id/disable`: yêu cầu `globalRole === 'ADMIN'` + recent reauth; cấm tự khóa nếu là admin duy nhất; trong transaction đặt `User.disabledAt = now`, thu hồi toàn bộ `Session`/`RefreshToken` và gọi `SessionSocketRegistry` ngắt toàn bộ socket của user đó ngay lập tức; ghi `AuditEvent`.
-  - Viết test chứng minh user thường gọi `/v1/admin/*` → `403` và admin cũng không đọc được tin nhắn của chat mình không tham gia → `404`.
-- **App**:
-  - Tạo `src/screens/Admin.js` (xem audit log, khóa/mở user).
-  - Gắn mục "Quản trị" trong `src/screens/Settings.js` (chỉ hiện khi `user?.globalRole === 'admin'`) và khai báo route trong `src/App.js`.
-
-### 6.7 `FLAG_SECURE` + che Recent Apps (A2, Q9)
-- Thư viện `expo-screen-capture` đã có sẵn trong `package.json`.
-- Kích hoạt chống chụp/quay màn hình trên toàn app (gọi `usePreventScreenCapture()` trong `src/App.js` và/hoặc viết config plugin `plugins/withFlagSecure.js` đặt `WindowManager.LayoutParams.FLAG_SECURE` ở `MainActivity.onCreate`) để ảnh chụp màn hình ra màu đen và màn hình Recent Apps bị che.
-
-### 6.8 Phát hiện Root / Emulator / Debugger (A2, Q10)
+### 6.2 Phát hiện Root / Emulator / Debugger (A2, Q10)
 - Tạo module `src/platform/integrity/` (chọn thư viện tương thích Expo 58 + New Architecture hoặc native module/plugin kiểm tra `su`/Magisk/`test-keys`, thuộc tính `Build` của emulator, `Debug.isDebuggerConnected()`).
 - Khi phát hiện môi trường không an toàn: hiển thị banner cảnh báo rõ ràng cho người dùng và ghi nhận sự kiện audit; giữ cờ build riêng cho bản demo trên emulator để không tự chặn chính mình lúc thuyết trình.
 
-### 6.9 Hardening Manifest + Checklist + Release R8 & Ký APK (A2, Q11)
-- Tạo config plugin hardening `AndroidManifest.xml` (nếu Lát 1 chưa làm `allowBackup`): đặt `android:allowBackup="false"`, `dataExtractionRules`/`fullBackupContent` loại trừ toàn bộ, mọi component không cần thiết đặt `android:exported="false"`, không bật `debuggable` hay `usesCleartextTraffic` ở bản release.
-- Bật R8/ProGuard cho bản release (`enableMinifyInReleaseBuilds = true`), đảm bảo JS biên dịch sang Hermes bytecode, rà soát không log token/key/plaintext trên client, tạo keystore release riêng (lưu ngoài repo, `.gitignore` đã chặn `*.jks`) để ký APK release.
-- Tạo tài liệu `docs/security/manifest-checklist.md` phân tích merged release manifest: liệt kê từng quyền (`uses-permission`) kèm lý do tối thiểu, bảng kiểm các cờ hardening và bằng chứng build release (R8 + chữ ký release).
+### 6.3 Demo f — MITM & Certificate Pinning chạy với APK release (S3, Q7)
+- `plugins/withNetworkSecurity.js` đã cài `<pin-set>` SPKI cho domain gateway (cấm cleartext, không tin user CA ở release, có biến build-time `WHISPERCHAT_PIN_TEST_OVERRIDE` cho negative test).
+- Hoàn thiện script & hướng dẫn tại `security-demo/f-mitm-pinning/run.js` và `security-demo/f-mitm-pinning/README.md`.
+- Chuẩn bị 2 bản APK (1 bản *control* không pin + cài CA proxy để chứng minh Burp/mitmproxy bắt được traffic, 1 bản *release* có pin) và chạy demo Q7 thật chứng minh cả REST lẫn WSS bị chặn với lỗi `Pin verification failed`.
 
-### 6.10 Áp Rate Limit cho toàn bộ route Lát 3 (S9)
-- Tận dụng sẵn `RateLimiter` và `RateLimitStore` của Lát 1 tại `server/src/rate-limit/limiter.ts` (`PrismaRateLimitStore` / `InMemoryRateLimitStore` đã hỗ trợ token bucket lưu PostgreSQL chống reset khi restart).
-- Bổ sung các rule của Lát 3 theo bảng mục 6 trong `docs/plan/02-final-plan.md` (ví dụ: `GET /users` 20/phút/uid + 60/phút/IP; `GET /friends` 30/phút/uid; `POST /friend-requests` 10/giờ/uid + 3/ngày/cặp; accept/reject/remove 20/phút/uid; blocks 10/phút/uid; `POST /chats/direct` 10/phút/uid; `GET /chats` 60/phút/uid; `POST /groups` 5/giờ/uid; `PATCH /groups/:id` 10/phút/chat; invites 20/giờ/chat; kick/leave 10/phút/chat; role/transfer/dissolve 5/phút/chat; `GET /chats/:id/roster` 60/phút/uid; các route danh sách 1.3.0; `GET /presence` 30/phút/device; `PUT/DELETE /push-token` 10/giờ/device; `GET /admin/audit` 30/phút/admin; `POST /admin/users/:id/disable` 5/phút/admin).
-- Gắn xử lý `RateLimitedError` trong `server/src/policy/http.ts` để trả HTTP `429` kèm header `Retry-After` và body đúng error envelope.
+### 6.4 Build release R8 + ký APK bằng release keystore riêng + soi merged manifest (A2, Q11)
+- `plugins/withAndroidHardening.js` đã tự động cấu hình `allowBackup=false`, `dataExtractionRules`, `fullBackupContent`, `usesCleartextTraffic=false`, `exported=false` cho component ngoài launcher và `android.enableMinifyInReleaseBuilds=true`; quy trình kiểm chứng chi tiết đã viết sẵn trong `docs/security/manifest-checklist.md` (mục 4 và 5).
+- Việc Quân cần thực hiện khi đóng băng code app:
+  1. Tạo release keystore riêng **ngoài repo** (`.gitignore` đã chặn `*.jks`/`*.keystore`), cấu hình ký cho `buildTypes.release` (hoặc ký qua `eas credentials` / `apksigner`) — **không** dùng `debug.keystore`.
+  2. Chạy `npx expo prebuild --platform android --clean --no-install` rồi build APK release (`npm run build:android:local` hoặc EAS production).
+  3. Soi `android/app/build/intermediates/merged_manifests/release/processReleaseMainManifest/AndroidManifest.xml`, xác nhận `android/app/build/outputs/mapping/release/mapping.txt` (R8) + Hermes bytecode, chạy `apksigner verify --verbose --print-certs` (xác nhận không phải `CN=Android Debug`), rà soát `adb logcat` không log bí mật và cập nhật bảng kiểm mục 6 trong `docs/security/manifest-checklist.md`.
 
-### 6.11 Hoàn thiện UI cho các thao tác nhóm nâng cao (`transfer-owner`, `dissolve`, `rename`, mời thêm)
-- **Server đã làm xong** `POST /v1/groups/:chatId/transfer-owner`, `DELETE /v1/groups/:chatId` và `PATCH /v1/groups/:chatId` trong `server/src/groups/` (có đủ test in-memory và PostgreSQL). Lưu ý: `transfer-owner` và `dissolve` hiện đóng mặc định (`403 REAUTH_REQUIRED`) cho tới khi truyền `reauth: ReauthVerifier` từ module auth Lát 1 vào `registerAccessSlice`.
-- **App chưa làm**: `src/api/groupsApi.js` và `src/screens/ChatInfo.js` hiện mới có danh sách thành viên + đổi vai trò + kick + rời nhóm. Nếu muốn demo trực tiếp trên giao diện cho chủ nhóm, Quân bổ sung thêm các hàm gọi API vào `src/api/groupsApi.js` (`renameGroup`, `transferOwner`, `dissolveGroup`) và nút tương ứng trên `src/screens/ChatInfo.js` (kèm bước reauth lấy `reauthToken` cho `transfer-owner`/`dissolve` và nút mời thêm bạn vào nhóm đã tạo).
+### 6.5 Kiểm tra trên thiết bị thật (Q1–Q11) & tùy chọn UI nhóm nâng cao
+- Cài APK build thật lên điện thoại Android thật kết nối stack Docker (Caddy HTTPS + Gateway + PostgreSQL) để diễn tập trọn vẹn Q1–Q11:
+  - **Q2**: bật/tắt chế độ máy bay kiểm tra chuyển Online → Offline trong `≤ 30s`.
+  - **Q3**: nhận push FCM thật `"Có tin nhắn mới"` khi đưa app vào nền / tắt app.
+  - **Q6**: đăng nhập tài khoản admin (đã chạy `make-admin.mjs` và đồng bộ `GET /v1/me` trả `globalRole` theo contract `1.4.0`), mở màn `Admin` xem audit và khóa user Chi trên máy thật.
+  - **Q7**: thử Burp/mitmproxy giữa APK *control* và APK *release* có pinning.
+  - **Q9**: chụp màn hình / quay màn hình trong chat và kiểm tra Recent Apps bị che.
+  - **Q10–Q11**: kiểm tra cảnh báo Root/Emulator, `adb backup` bị từ chối và bằng chứng merged manifest + chữ ký release.
+- *(Tùy chọn)* Nếu muốn demo trực tiếp các thao tác nhóm nâng cao (`rename`, `transfer-owner`, `dissolve`, mời thêm bạn) ngay trên giao diện thay vì `curl`: server đã mở hoàn chỉnh (kể cả `reauth`), chỉ cần bổ sung hàm vào `src/api/groupsApi.js` và nút tương ứng trên `src/screens/ChatInfo.js`.
 
 ---
 
 ## 7. Lưu ý
 
-- **Chưa chạy trên thiết bị Android thật / emulator**: toàn bộ phần đã làm giúp mới được kiểm chứng bằng bộ test tự động (`vitest` in-memory, đối chiếu schema `contracts/openapi.yaml` v1.3.0, integration test trên container PostgreSQL 16 tạm và `jest` + `@testing-library/react-native` với mock HTTP phía app). Chưa chạy thử luồng thật từ APK trên điện thoại qua Caddy HTTPS vào gateway + PostgreSQL.
-- **Các tính năng phụ thuộc hạ tầng/native chưa được kiểm thử trên thiết bị thật**: Push FCM (cần `google-services.json` + service account key + `eas credentials`), Presence qua mất mạng thật (chế độ máy bay), Certificate Pinning trên APK release qua Burp/mitmproxy (Q7), `FLAG_SECURE`/Recent Apps (Q9), phát hiện Root/Emulator (Q10), màn Admin (Q6) và build APK release bật R8 + ký keystore riêng (Q11).
+- **Đã kiểm chứng trên stack server thật (`docs/plan/p2-stack-smoke.md`)**: Docker Compose (`db` + `gateway` + `proxy` Caddy) đã chạy kiểm chứng thực tế TLS 1.2/1.3, từ chối TLS 1.1 (`ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION`), header `Strict-Transport-Security`, từ chối HTTP thường (`400`) và luồng đăng ký/đăng nhập/`GET /v1/me` thật với PostgreSQL qua `scripts/smoke-auth.mjs`. Các bộ test tự động (`vitest`, integration test PostgreSQL `access-store.pg.test.ts`, `jest`, `security-demo/b-idor/run.js --self-test`) đều đã chạy trên môi trường test.
+- **Chưa chạy thử trên thiết bị Android thật / emulator**: toàn bộ phần app Lát 3 (kể cả Đợt 2: `ChatHeader`/`Friends` presence, `Admin.js`, `Settings.js`, `notificationService.js`, `usePreventScreenCapture`) mới kiểm chứng bằng Jest + `@testing-library/react-native` với HTTP/Socket/Expo mock. Chưa chạy thử luồng thật từ APK trên điện thoại qua Caddy HTTPS vào gateway + PostgreSQL.
+- **Các hạng mục phụ thuộc hạ tầng/native bắt buộc phải kiểm tra trên thiết bị thật**:
+  - Push FCM thật (cần `google-services.json`, service account key FCM, `eas credentials` và biến môi trường bật gửi push trên gateway).
+  - Presence khi mất mạng thật (chế độ máy bay đo thời gian chuyển Offline `≤ 30s`).
+  - Màn hình Admin trên app với `GET /v1/me` trả `globalRole` theo contract `1.4.0` (kiểm tra đồng bộ server/contract trước khi diễn tập).
+  - `FLAG_SECURE` chặn chụp/quay màn hình và che Recent Apps (Q9).
+  - Certificate Pinning trên APK release qua Burp/mitmproxy cho cả REST & WSS (Q7).
+  - Phát hiện Root/Emulator/Debugger (Q10) và build APK release bật R8 + ký release keystore riêng + soi merged release manifest thật (Q11).

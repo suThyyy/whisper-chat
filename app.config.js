@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'fs';
 import process from 'process';
 
 export default {
@@ -25,6 +26,9 @@ export default {
         backgroundColor: '#ffffff',
       },
       package: 'com.whisperchat.app',
+      ...(fs.existsSync('./google-services.json')
+        ? { googleServicesFile: './google-services.json' }
+        : {}),
     },
     web: {
       favicon: 'src/assets/favicon.png',
@@ -37,6 +41,7 @@ export default {
       'expo-secure-store',
       './plugins/withGradleArch',
       './plugins/withNetworkSecurity',
+      './plugins/withAndroidHardening',
     ],
     extra: {
       apiKey: process.env.EXPO_PUBLIC_API_KEY,

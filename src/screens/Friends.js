@@ -1,9 +1,10 @@
 import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import { Text, View, ScrollView, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 
 import { groupsApi } from '../api/groupsApi';
+import { usePresence } from '../realtime/presenceStore';
 import { colors, layout, spacing } from '../config/constants';
 import { friendsApi, ACTION_FAILED_MESSAGE } from '../api/friendsApi';
 
@@ -17,6 +18,9 @@ const Friends = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [busyKey, setBusyKey] = useState(null);
   const [errorMessage, setErrorMessage] = useState('');
+
+  const friendIds = useMemo(() => friends.map((friend) => friend.id), [friends]);
+  const presenceMap = usePresence(friendIds);
 
   const loadFriends = useCallback(async () => {
     const response = await friendsApi.listFriends();
@@ -121,7 +125,11 @@ const Friends = () => {
       runAction(`friend-${friend.id}`, async () => {
         const response = await friendsApi.createDirectChat({ otherUserId: friend.id });
 
-        navigation.navigate('Chat', { chatName: friend.displayName, id: response.data.id });
+        navigation.navigate('Chat', {
+          chatName: friend.displayName,
+          id: response.data.id,
+          peerUserId: friend.id,
+        });
       }),
     [navigation, runAction]
   );
@@ -235,6 +243,7 @@ const Friends = () => {
 
   const renderFriend = (friend) => {
     const isBusy = busyKey === `friend-${friend.id}`;
+    const isOnline = Boolean(presenceMap[friend.id]?.online);
 
     return (
       <View key={friend.id} style={styles.row}>
@@ -246,6 +255,16 @@ const Friends = () => {
           style={styles.rowMain}
         >
           <Text style={styles.name}>{friend.displayName}</Text>
+          <View style={styles.presenceRow}>
+            <View
+              style={[styles.presenceDot, isOnline ? styles.onlineDot : styles.offlineDot]}
+            />
+            <Text
+              style={[styles.presenceText, isOnline ? styles.onlineText : styles.offlineText]}
+            >
+              {isOnline ? 'Online' : 'Offline'}
+            </Text>
+          </View>
         </TouchableOpacity>
         <TouchableOpacity
           accessibilityLabel={`Chặn ${friend.displayName}`}
@@ -380,6 +399,33 @@ const styles = StyleSheet.create({
   name: {
     color: '#333',
     fontSize: 16,
+    fontWeight: '500',
+  },
+  offlineDot: {
+    backgroundColor: '#94A3B8',
+  },
+  offlineText: {
+    color: '#64748B',
+  },
+  onlineDot: {
+    backgroundColor: '#22C55E',
+  },
+  onlineText: {
+    color: '#15803D',
+  },
+  presenceDot: {
+    borderRadius: 4,
+    height: 8,
+    marginRight: 6,
+    width: 8,
+  },
+  presenceRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    marginTop: 2,
+  },
+  presenceText: {
+    fontSize: 12,
     fontWeight: '500',
   },
   row: {
