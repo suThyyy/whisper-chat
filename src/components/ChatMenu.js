@@ -2,41 +2,11 @@ import React from 'react';
 import PropTypes from 'prop-types';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import { Text, View, Alert, StyleSheet, TouchableOpacity } from 'react-native';
+import { Text, View, StyleSheet, TouchableOpacity } from 'react-native';
 import { Menu, MenuOption, MenuOptions, MenuTrigger } from 'react-native-popup-menu';
-
-import { auth } from '../config/firebase';
-import { deleteChatForUser } from '../services/chatService';
 
 const ChatMenu = ({ chatName, chatId }) => {
   const navigation = useNavigation();
-  const handleDeleteChat = () => {
-    Alert.alert(
-      'Delete this chat?',
-      'Messages will be removed from your device.',
-      [
-        {
-          text: 'Delete chat',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              const userId = auth?.currentUser?.uid;
-              if (!userId) throw new Error('You are not authenticated.');
-
-              await deleteChatForUser({ chatId, userId });
-
-              // Go back after deletion
-              navigation.goBack();
-            } catch (err) {
-              Alert.alert('Error', err.message);
-            }
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ],
-      { cancelable: true }
-    );
-  };
 
   return (
     <Menu>
@@ -61,16 +31,6 @@ const ChatMenu = ({ chatName, chatId }) => {
         >
           <Ionicons name="information-circle-outline" size={20} color="#008069" style={styles.optionIcon} />
           <Text style={styles.optionText}>Chat Info</Text>
-        </MenuOption>
-        <MenuOption
-          onSelect={handleDeleteChat}
-          style={styles.optionRow}
-        >
-          <Ionicons name="trash-outline" size={20} color="#FF3B30" style={styles.optionIcon} />
-          <View style={styles.optionTextContainer}>
-            <Text style={[styles.optionText, { color: '#FF3B30' }]}>Delete Chat</Text>
-            <Text style={styles.optionSubtitle}>Remove it from your chat list</Text>
-          </View>
         </MenuOption>
       </MenuOptions>
     </Menu>
@@ -101,9 +61,6 @@ const styles = StyleSheet.create({
     color: '#373737',
     fontSize: 16,
     fontWeight: '500',
-  },
-  optionTextContainer: {
-    flex: 1,
   },
 });
 

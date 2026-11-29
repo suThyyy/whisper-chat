@@ -1,6 +1,8 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { Server as SocketServer } from 'socket.io';
+import { registerMessaging } from './messages/index.js';
+import { registerFilesSlice } from './files/index.js';
 
 export interface Gateway {
   app: FastifyInstance;
@@ -86,6 +88,9 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
     }
     next();
   });
+
+  registerMessaging(app, io);
+  registerFilesSlice(app);
 
   io.on('connection', (socket) => {
     socket.emit('session.expiring', { expiresAt: Date.now() + 15 * 60 * 1000 });

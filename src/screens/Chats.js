@@ -1,309 +1,161 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
-import { where, query, collection, onSnapshot } from 'firebase/firestore';
 import {
   Text,
   View,
-  Alert,
   FlatList,
-  Platform,
-  Pressable,
   StyleSheet,
-  BackHandler,
+  RefreshControl,
   TouchableOpacity,
   ActivityIndicator,
 } from 'react-native';
 
 import ContactRow from '../components/ContactRow';
-import { auth, database } from '../config/firebase';
-import { deleteChatForUser } from '../services/chatService';
+import { chatDisplayName } from '../services/l2Chats';
+import { getL2ChatRuntime } from '../realtime/l2ChatRuntime';
 import { colors, layout, spacing } from '../config/constants';
-import { scheduleChatNotification } from '../services/notificationService';
-import {
-  markChatAsRead,
-  getChatMemberState,
-} from '../services/chatMessageService';
-import {
-  getMessagePreview,
-  getChatDisplayName,
-  normalizeTimestamp,
-  getLastMessageFromChat,
-} from '../utils/chat';
+import { hasL2Session, subscribeL2Session } from '../services/l2Session';
+
+/*
+ * Chat list from GET /chats (ChatPage) through the Lát 2 chats adapter (src/services/l2Chats.js).
+ * The contract carries no preview/unread data (the server never sees message text), so rows show
+ * the chat name/type and creation date only.
+ */
+const formatDate = (timestamp) => {
+  if (!Number.isFinite(timestamp)) {
+    return '';
+  }
+
+  return new Date(timestamp).toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'numeric',
+    year: '2-digit',
+  });
+};
+
+const mergeChats = (current, incoming) => {
+  const byId = new Map(current.map((chat) => [chat.id, chat]));
+  incoming.forEach((chat) => {
+    if (chat && typeof chat.id === 'string') {
+      byId.set(chat.id, chat);
+    }
+  });
+
+  return [...byId.values()];
+};
 
 const Chats = () => {
   const navigation = useNavigation();
+  const [sessionReady, setSessionReady] = useState(hasL2Session());
   const [chats, setChats] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selectedItems, setSelectedItems] = useState([]);
-  const [memberStates, setMemberStates] = useState({});
-  const notifiedMessageIdsRef = useRef(new Set());
-  const previousUnreadCountsRef = useRef({});
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState(null);
+  const nextCursorRef = useRef(null);
+  const loadingMoreRef = useRef(false);
 
-  useEffect(() => {
-    if (Platform.OS === 'android') {
-      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-        if (selectedItems.length > 0) {
-          setSelectedItems([]);
-          return true;
-        }
-        return false;
-      });
-      return () => subscription.remove();
+  useEffect(() => subscribeL2Session(({ ready }) => setSessionReady(ready)), []);
+
+  const loadFirstPage = useCallback(async () => {
+    if (!hasL2Session()) {
+      setLoading(false);
+      return;
     }
 
-    return () => { };
-  }, [selectedItems.length]);
+    const runtime = getL2ChatRuntime();
+
+    try {
+      const page = await runtime.listChats();
+      nextCursorRef.current = page.nextCursor;
+      setChats(page.items);
+      setError(null);
+      runtime.start().catch(() => {});
+    } catch (loadError) {
+      setError('Không tải được danh sách trò chuyện.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  const loadMore = useCallback(async () => {
+    if (!nextCursorRef.current || loadingMoreRef.current || !hasL2Session()) {
+      return;
+    }
+
+    loadingMoreRef.current = true;
+
+    try {
+      const page = await getL2ChatRuntime().listChats({ cursor: nextCursorRef.current });
+      nextCursorRef.current = page.nextCursor;
+      setChats((current) => mergeChats(current, page.items));
+    } catch (loadError) {
+      // keep the current list; the next scroll retries
+    } finally {
+      loadingMoreRef.current = false;
+    }
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      let unsubscribe = () => { };
-
-      const subscribeToChats = async () => {
-        const chatsRef = collection(database, 'chats');
-        const chatsQuery = query(
-          chatsRef,
-          where('memberIds', 'array-contains', auth?.currentUser?.uid)
-        );
-
-        unsubscribe = onSnapshot(
-          chatsQuery,
-          async (snapshot) => {
-            const chatEntries = await Promise.all(
-              snapshot.docs.map(async (chatDocument) => ({
-                chatDocument,
-                memberState: await getChatMemberState(
-                  chatDocument.id,
-                  auth?.currentUser?.uid
-                ),
-              }))
-            );
-            const nextMemberStates = Object.fromEntries(
-              chatEntries.map(({ chatDocument, memberState }) => [chatDocument.id, memberState])
-            );
-            const visibleDocs = chatEntries
-              .filter(({ memberState }) => memberState && !memberState.hidden)
-              .map(({ chatDocument }) => chatDocument);
-            const sortedDocs = [...visibleDocs].sort((left, right) => {
-              const leftDate = normalizeTimestamp(left.data().lastUpdated)?.getTime() ?? 0;
-              const rightDate = normalizeTimestamp(right.data().lastUpdated)?.getTime() ?? 0;
-
-              return rightDate - leftDate;
-            });
-
-            setChats(sortedDocs);
-            setMemberStates(nextMemberStates);
-            setLoading(false);
-
-            snapshot.docChanges().forEach((change) => {
-              const chatData = change.doc.data();
-              const memberState = nextMemberStates[change.doc.id];
-
-              if (!memberState || memberState.hidden) {
-                return;
-              }
-
-              const unreadCount = memberState.unreadCount ?? 0;
-              const previousUnreadCount = previousUnreadCountsRef.current[change.doc.id] ?? 0;
-              const lastMessage = getLastMessageFromChat(chatData);
-
-              previousUnreadCountsRef.current[change.doc.id] = unreadCount;
-
-              if (
-                !lastMessage?._id ||
-                lastMessage.user?._id === auth?.currentUser?.email ||
-                unreadCount <= previousUnreadCount ||
-                notifiedMessageIdsRef.current.has(lastMessage._id)
-              ) {
-                return;
-              }
-
-              notifiedMessageIdsRef.current.add(lastMessage._id);
-              scheduleChatNotification({
-                chatId: change.doc.id,
-                title: getChatDisplayName(chatData, auth?.currentUser),
-                body: getMessagePreview(lastMessage, auth?.currentUser?.email),
-              });
-            });
-          },
-          (error) => {
-            setLoading(false);
-            Alert.alert('Unable to load chats', error.message);
-          }
-        );
-      };
-
-      subscribeToChats().catch((error) => {
-        setLoading(false);
-        Alert.alert('Unable to load chats', error.message);
-      });
-
-      return () => unsubscribe();
-    }, [])
+      loadFirstPage();
+    }, [loadFirstPage])
   );
-
-  const getChatName = useCallback(
-    (chat) => getChatDisplayName(chat.data(), auth?.currentUser),
-    []
-  );
-
-  const selectItems = useCallback((chat) => {
-    setSelectedItems((prev) =>
-      prev.includes(chat.id)
-        ? prev.filter((id) => id !== chat.id)
-        : [...prev, chat.id]
-    );
-  }, []);
-
-  const handleChatPress = useCallback(
-    async (chat) => {
-      const chatId = chat.id;
-
-      if (selectedItems.length) {
-        selectItems(chat);
-        return;
-      }
-
-      try {
-        await markChatAsRead({ chatId, userId: auth?.currentUser?.uid });
-      } catch (error) {
-        console.log('Unable to mark chat as read', error);
-      }
-
-      navigation.navigate('Chat', { id: chatId, chatName: getChatName(chat) });
-    },
-    [getChatName, navigation, selectItems, selectedItems.length]
-  );
-
-  const handleChatLongPress = useCallback((chat) => selectItems(chat), [selectItems]);
-
-  const getSelected = useCallback((chat) => selectedItems.includes(chat.id), [selectedItems]);
-
-  const deSelectItems = useCallback(() => setSelectedItems([]), []);
-
-  const handleFabPress = useCallback(() => navigation.navigate('Users'), [navigation]);
-
-  const handleDeleteChat = useCallback(() => {
-    Alert.alert(
-      selectedItems.length > 1 ? 'Delete selected chats?' : 'Delete this chat?',
-      'Messages will be removed from this device.',
-      [
-        {
-          text: 'Delete chat',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              const deletePromises = selectedItems.map(async (chatId) => {
-                const chat = chats.find((chatDocument) => chatDocument.id === chatId);
-
-                if (!chat) {
-                  return;
-                }
-
-                await deleteChatForUser({
-                  chatId,
-                  userId: auth?.currentUser?.uid,
-                });
-              });
-
-              await Promise.all(deletePromises);
-              setChats((currentChats) =>
-                currentChats.filter((chatDocument) => !selectedItems.includes(chatDocument.id))
-              );
-              deSelectItems();
-            } catch (error) {
-              Alert.alert('Delete failed', error.message);
-            }
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ],
-      { cancelable: true }
-    );
-  }, [selectedItems, chats, deSelectItems]);
 
   useEffect(() => {
-    navigation.setOptions({
-      headerRight:
-        selectedItems.length > 0
-          ? () => (
-            <TouchableOpacity style={styles.trashBin} onPress={handleDeleteChat}>
-              <Ionicons name="trash" size={24} color={colors.teal} />
-            </TouchableOpacity>
-          )
-          : undefined,
-      headerLeft:
-        selectedItems.length > 0
-          ? () => <Text style={styles.itemCount}>{selectedItems.length}</Text>
-          : undefined,
-    });
-  }, [selectedItems, navigation, handleDeleteChat]);
-
-  const getSubtitle = useCallback((chat) => {
-    const lastMessage = getLastMessageFromChat(chat.data());
-
-    return getMessagePreview(lastMessage, auth?.currentUser?.email);
-  }, []);
-
-  const getSubtitle2 = useCallback((chat) => {
-    const lastUpdated = normalizeTimestamp(chat.data().lastUpdated);
-
-    if (!lastUpdated) {
-      return '';
+    if (sessionReady) {
+      loadFirstPage();
     }
+  }, [loadFirstPage, sessionReady]);
 
-    const options = { year: '2-digit', month: 'numeric', day: 'numeric' };
-    return lastUpdated.toLocaleDateString(undefined, options);
-  }, []);
+  const handleRefresh = useCallback(() => {
+    setRefreshing(true);
+    loadFirstPage();
+  }, [loadFirstPage]);
+
+  const handleChatPress = useCallback(
+    (chat) => navigation.navigate('Chat', { chatName: chatDisplayName(chat), id: chat.id }),
+    [navigation]
+  );
+
+  const handleFabPress = useCallback(() => navigation.navigate('Users'), [navigation]);
 
   const renderChat = useCallback(
     ({ item }) => (
       <ContactRow
-        style={getSelected(item) ? styles.selectedContactRow : undefined}
-        name={getChatName(item)}
-        subtitle={getSubtitle(item)}
-        subtitle2={getSubtitle2(item)}
+        name={chatDisplayName(item)}
+        subtitle={item.type === 'group' ? 'Nhóm · mã hóa đầu-cuối' : 'Mã hóa đầu-cuối'}
+        subtitle2={formatDate(item.createdAt)}
         onPress={() => handleChatPress(item)}
-        onLongPress={() => handleChatLongPress(item)}
-        selected={getSelected(item)}
         showForwardIcon={false}
-        newMessageCount={memberStates[item.id]?.unreadCount ?? 0}
       />
     ),
-    [
-      getChatName,
-      getSelected,
-      getSubtitle,
-      getSubtitle2,
-      handleChatLongPress,
-      handleChatPress,
-      memberStates,
-    ]
+    [handleChatPress]
   );
 
-  const renderEmptyChats = useCallback(
+  const renderEmpty = useCallback(
     () => (
       <View style={styles.emptyStateContainer}>
-        <Text style={styles.textContainer}>No conversations yet</Text>
+        <Text style={styles.textContainer}>{error || 'Chưa có cuộc trò chuyện nào'}</Text>
       </View>
     ),
-    []
+    [error]
   );
 
-  const renderListFooter = useCallback(
-    () => (
-      <View style={styles.footerContainer}>
-        <Text style={styles.disclaimerText}>
-          <Ionicons name="lock-open" size={12} style={styles.disclaimerIcon} /> Your personal
-          messages are not <Text style={styles.disclaimerEmphasis}>end-to-end-encrypted</Text>
+  if (!sessionReady) {
+    return (
+      <View style={[styles.container, styles.centered]}>
+        <Ionicons name="lock-closed-outline" size={32} color={colors.teal} />
+        <Text style={styles.textContainer}>
+          Phiên bảo mật chưa sẵn sàng. Đăng nhập và đăng ký thiết bị để xem các cuộc trò chuyện.
         </Text>
       </View>
-    ),
-    []
-  );
+    );
+  }
 
   return (
-    <Pressable style={styles.container} onPress={deSelectItems}>
+    <View style={styles.container}>
       {loading ? (
         <ActivityIndicator size="large" color={colors.teal} style={styles.loadingContainer} />
       ) : (
@@ -313,33 +165,45 @@ const Chats = () => {
               data={chats}
               renderItem={renderChat}
               keyExtractor={(item) => item.id}
-              ListEmptyComponent={renderEmptyChats}
-              keyboardShouldPersistTaps="handled"
+              ListEmptyComponent={renderEmpty}
+              onEndReached={loadMore}
+              onEndReachedThreshold={0.5}
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
               contentContainerStyle={styles.listContent}
             />
           </View>
-          {renderListFooter()}
+          <Text style={styles.disclaimerText}>
+            <Ionicons name="lock-closed" size={12} color={colors.teal} /> Tin nhắn được{' '}
+            <Text style={styles.disclaimerEmphasis}>mã hóa đầu-cuối</Text>
+          </Text>
         </View>
       )}
-      <TouchableOpacity style={styles.fab} onPress={handleFabPress}>
+      <TouchableOpacity
+        accessibilityLabel="Trò chuyện mới"
+        accessibilityRole="button"
+        style={styles.fab}
+        onPress={handleFabPress}
+      >
         <View style={styles.fabContainer}>
           <Ionicons name="chatbox-ellipses" size={24} color="white" />
         </View>
       </TouchableOpacity>
-    </Pressable>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
+  centered: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.xl,
+  },
   container: {
     backgroundColor: '#F8FAFC',
     flex: 1,
   },
   disclaimerEmphasis: {
     color: colors.teal,
-  },
-  disclaimerIcon: {
-    color: '#565656',
   },
   disclaimerText: {
     fontSize: 12,
@@ -366,15 +230,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 56,
   },
-  footerContainer: {
-    alignItems: 'center',
-  },
-  itemCount: {
-    color: colors.teal,
-    fontSize: 18,
-    fontWeight: '400',
-    marginLeft: layout.pageInset,
-  },
   listCard: {
     backgroundColor: 'white',
     borderRadius: layout.cardRadius,
@@ -387,7 +242,6 @@ const styles = StyleSheet.create({
   },
   loadingContainer: {
     alignItems: 'center',
-    color: colors.teal,
     flex: 1,
     justifyContent: 'center',
   },
@@ -396,17 +250,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: layout.pageInset,
     paddingTop: layout.pageTopInset,
   },
-  selectedContactRow: {
-    backgroundColor: colors.grey,
-  },
   textContainer: {
     color: '#565656',
     fontSize: 16,
+    marginTop: spacing.sm,
     textAlign: 'center',
-  },
-  trashBin: {
-    color: colors.teal,
-    paddingRight: layout.pageInset,
   },
 });
 

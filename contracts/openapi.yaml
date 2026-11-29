@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: WhisperChat Secure Gateway API
-  version: 1.0.0
+  version: 1.2.0
   description: Frozen P0 contract. Ciphertext only; unknown request fields are rejected.
 servers:
   - url: https://whisperchat.lan:8443/v1
@@ -419,7 +419,9 @@ paths:
       x-rate-limit: {limit: 120, window: 60s, keys: [device]}
       parameters: [{$ref: '#/components/parameters/ChatId'}, {$ref: '#/components/parameters/MessageId'}]
       responses:
-        '200': {description: Authorized envelope, content: {application/json: {schema: {$ref: '#/components/schemas/StoredMessage'}}}}
+        '200':
+          description: Authorized envelope, or for a recalled message the stored signed recall control instead of the envelope (v1.1.0); the device verifies its signature before marking the message recalled.
+          content: {application/json: {schema: {oneOf: [{$ref: '#/components/schemas/StoredMessage'}, {$ref: '#/components/schemas/RecalledMessage'}]}}}
         '404': {$ref: '#/components/responses/NotFound'}
   /chats/{chatId}/read:
     post:
@@ -429,6 +431,16 @@ paths:
       parameters: [{$ref: '#/components/parameters/ChatId'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ReadCursor'}}}}
       responses: {'204': {description: Read cursor advanced}}
+  /chats/{chatId}/clear:
+    post:
+      tags: [Messages]
+      operationId: clearChatForMe
+      description: Hides every message with seq <= the chat's current seq for the current user only (v1.1.0, Amendment A1).
+      x-rate-limit: {limit: 30, window: 60s, keys: [uid]}
+      parameters: [{$ref: '#/components/parameters/ChatId'}]
+      responses:
+        '200': {description: Chat cleared for current user, content: {application/json: {schema: {$ref: '#/components/schemas/ClearReceipt'}}}}
+        '404': {$ref: '#/components/responses/NotFound'}
   /chats/{chatId}/messages/{messageId}/local:
     delete:
       tags: [Messages]
@@ -822,16 +834,28 @@ components:
       required: [items]
       properties: {items: {type: array, items: {$ref: '#/components/schemas/Chat'}}, nextCursor: {type: [string, 'null']}}
     RosterDevice:
-      allOf:
-        - {$ref: '#/components/schemas/DeviceBundle'}
-        - {type: object, required: [userId], properties: {userId: {$ref: '#/components/schemas/Uuid'}}}
+      description: DeviceBundle fields plus userId (v1.2.0 spells them out; the 1.x allOf with the closed DeviceBundle rejected every userId).
+      type: object
+      additionalProperties: false
+      required: [userId, deviceId, keyVersion, x25519Public, ed25519Public, bundleSignature]
+      properties:
+        userId: {$ref: '#/components/schemas/Uuid'}
+        deviceId: {$ref: '#/components/schemas/Uuid'}
+        keyVersion: {type: integer, minimum: 1}
+        x25519Public: {$ref: '#/components/schemas/Base64Url'}
+        ed25519Public: {$ref: '#/components/schemas/Base64Url'}
+        bundleSignature: {$ref: '#/components/schemas/Base64Url'}
+        displayName: {type: string, minLength: 1, maxLength: 100}
     Roster:
       type: object
       additionalProperties: false
-      required: [chatId, membershipRevision, rosterHash, devices]
+      required: [chatId, membershipRevision, rosterRevision, rosterHash, devices]
       properties:
         chatId: {$ref: '#/components/schemas/Uuid'}
         membershipRevision: {type: integer, minimum: 1}
+        rosterRevision:
+          description: Exact value the sender copies into envelope header.rosterRevision (v1.2.0). membershipVersion equals membershipRevision; deviceVersions holds one entry per active member, sorted by userId, version = that user's device-roster version.
+          $ref: './e2ee-envelope.schema.json#/$defs/rosterRevision'
         rosterHash: {$ref: '#/components/schemas/Base64Url'}
         devices: {type: array, maxItems: 30, items: {$ref: '#/components/schemas/RosterDevice'}}
     MessageReceipt:
@@ -863,6 +887,20 @@ components:
       additionalProperties: false
       required: [seq]
       properties: {seq: {type: string, pattern: '^[0-9]+$'}}
+    RecalledMessage:
+      type: object
+      additionalProperties: false
+      required: [seq, createdAt, recalledAt, recallControl]
+      properties:
+        seq: {type: string, pattern: '^[1-9][0-9]*$'}
+        createdAt: {type: integer, minimum: 0}
+        recalledAt: {type: integer, minimum: 0}
+        recallControl: {$ref: './e2ee-envelope.schema.json#/$defs/recallControl'}
+    ClearReceipt:
+      type: object
+      additionalProperties: false
+      required: [clearedThroughSeq]
+      properties: {clearedThroughSeq: {type: string, pattern: '^[0-9]+$'}}
     RecallReceipt:
       type: object
       additionalProperties: false
