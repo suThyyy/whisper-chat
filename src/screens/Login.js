@@ -1,6 +1,5 @@
 import PropTypes from 'prop-types';
-import React, { useState } from 'react';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import React, { useState, useContext } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   Text,
@@ -13,25 +12,46 @@ import {
   TouchableOpacity,
 } from 'react-native';
 
-import { auth } from '../config/firebase';
 import backImage from '../assets/background.png';
 import { colors, spacing } from '../config/constants';
+import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
+import {
+  PENDING_TITLE,
+  PENDING_MESSAGE,
+  describeAuthError,
+  validateLoginInput,
+} from '../platform/security/authInput';
 
 export default function Login({ navigation }) {
+  const { login, pending } = useContext(AuthenticatedUserContext);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   const onHandleLogin = async () => {
+    if (submitting) {
+      return;
+    }
+
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !password) {
       Alert.alert('Missing details', 'Please enter both your email and password.');
       return;
     }
 
+    const invalid = validateLoginInput({ email: trimmedEmail, password });
+    if (invalid) {
+      Alert.alert('Login failed', invalid);
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      await login({ email: trimmedEmail, password });
     } catch (error) {
-      Alert.alert('Login failed', error.message);
+      Alert.alert('Login failed', describeAuthError(error, 'login'));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -41,6 +61,12 @@ export default function Login({ navigation }) {
       <View style={styles.whiteSheet} />
       <SafeAreaView style={styles.form}>
         <Text style={styles.title}>Log In</Text>
+        {pending ? (
+          <View style={styles.notice} accessibilityRole="alert">
+            <Text style={styles.noticeTitle}>{PENDING_TITLE}</Text>
+            <Text style={styles.noticeText}>{PENDING_MESSAGE}</Text>
+          </View>
+        ) : null}
         <TextInput
           style={styles.input}
           placeholder="Enter email"
@@ -61,7 +87,7 @@ export default function Login({ navigation }) {
           value={password}
           onChangeText={setPassword}
         />
-        <TouchableOpacity style={styles.button} onPress={onHandleLogin}>
+        <TouchableOpacity style={styles.button} onPress={onHandleLogin} disabled={submitting}>
           <Text style={styles.buttonLabel}>Log In</Text>
         </TouchableOpacity>
         <View style={styles.footerRow}>
@@ -130,6 +156,22 @@ const styles = StyleSheet.create({
     height: 58,
     marginBottom: spacing.sm,
     padding: 12,
+  },
+  notice: {
+    backgroundColor: '#FFF4E5',
+    borderRadius: 10,
+    marginBottom: spacing.sm,
+    padding: spacing.sm,
+  },
+  noticeText: {
+    color: '#444',
+    fontSize: 14,
+  },
+  noticeTitle: {
+    color: 'black',
+    fontSize: 16,
+    fontWeight: 'bold',
+    marginBottom: spacing.xxs,
   },
   title: {
     alignSelf: 'center',

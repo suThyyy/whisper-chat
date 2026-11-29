@@ -1,34 +1,55 @@
 import PropTypes from 'prop-types';
-import { onAuthStateChanged } from 'firebase/auth';
-import React, { useMemo, useState, useEffect, createContext } from 'react';
+import React, { useMemo, useState, useEffect, useCallback, createContext } from 'react';
 
-import { auth } from '../config/firebase';
-import { ensureCurrentUserProfile } from '../services/userService';
+import { createAuthSession } from '../platform/security/authSession';
 
 export const AuthenticatedUserContext = createContext({});
 
-export const AuthenticatedUserProvider = ({ children }) => {
-  const [user, setUser] = useState();
+let sharedSession = null;
+
+/** The app-wide gateway session; created on first use so importing this module has no side effects. */
+export const getAuthSession = () => {
+  if (!sharedSession) {
+    sharedSession = createAuthSession();
+  }
+
+  return sharedSession;
+};
+
+/*
+ * `user` keeps its old meaning for App.js: undefined while the stored session is being restored,
+ * null when signed out (or waiting for device approval), {uid, email, displayName} when signed in.
+ */
+export const AuthenticatedUserProvider = ({ children, session: injectedSession }) => {
+  const session = useMemo(() => injectedSession || getAuthSession(), [injectedSession]);
+  const [snapshot, setSnapshot] = useState(() => session.getSnapshot());
 
   useEffect(() => {
-    const unsubscribeAuth = onAuthStateChanged(auth, async (authenticatedUser) => {
-      if (!authenticatedUser) {
-        setUser(null);
-        return;
-      }
+    const unsubscribe = session.subscribe(setSnapshot);
 
-      try {
-        await ensureCurrentUserProfile(authenticatedUser);
-      } catch (error) {
-        console.log('Unable to ensure the current user profile', error);
-      }
+    setSnapshot(session.getSnapshot());
+    session.restore();
 
-      setUser(authenticatedUser);
-    });
-    return unsubscribeAuth;
-  }, []);
+    return unsubscribe;
+  }, [session]);
 
-  const value = useMemo(() => ({ user, setUser }), [user, setUser]);
+  const login = useCallback((credentials) => session.login(credentials), [session]);
+  const register = useCallback((details) => session.register(details), [session]);
+  const logout = useCallback(() => session.logout(), [session]);
+  const dismissPending = useCallback(() => session.dismissPending(), [session]);
+
+  const value = useMemo(
+    () => ({
+      dismissPending,
+      login,
+      logout,
+      pending: snapshot.pending,
+      register,
+      status: snapshot.status,
+      user: snapshot.user,
+    }),
+    [snapshot, login, register, logout, dismissPending]
+  );
 
   return (
     <AuthenticatedUserContext.Provider value={value}>{children}</AuthenticatedUserContext.Provider>
@@ -37,4 +58,5 @@ export const AuthenticatedUserProvider = ({ children }) => {
 
 AuthenticatedUserProvider.propTypes = {
   children: PropTypes.node.isRequired,
+  session: PropTypes.object,
 };

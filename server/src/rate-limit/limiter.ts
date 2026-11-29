@@ -1,0 +1,103 @@
+/*
+ * Token buckets persisted in RateBucket (one atomic transaction per take) plus progressive
+ * login delays. Keys are HMAC'd before storage, so neither IPs nor emails are kept in clear.
+ * Nothing locks permanently: buckets refill and delays expire.
+ */
+import { createHmac } from 'node:crypto';
+
+export interface BucketRule {
+  name: string;
+  capacity: number;
+  windowSeconds: number;
+}
+
+export interface TakeResult {
+  allowed: boolean;
+  retryAfterSeconds: number;
+}
+
+export interface RateLimitStore {
+  take(keyHash: string, capacity: number, refillPerSec: number, now: Date): Promise<TakeResult>;
+  /** Seconds left on a progressive delay, 0 if none. */
+  delayRemaining(keyHash: string, now: Date): Promise<number>;
+  /** Count one more consecutive failure and start the matching delay. */
+  recordFailure(keyHash: string, now: Date, delaysSeconds: readonly number[], resetAfterSeconds: number): Promise<number>;
+  clearFailures(keyHash: string): Promise<void>;
+}
+
+/** Plan section 6 table (demo configuration). */
+export const RULES = {
+  challengeIp: { name: 'auth.challenge.ip', capacity: 20, windowSeconds: 60 },
+  registerIp: { name: 'auth.register.ip', capacity: 3, windowSeconds: 3600 },
+  loginIp: { name: 'auth.login.ip', capacity: 10, windowSeconds: 600 },
+  loginEmail: { name: 'auth.login.email', capacity: 5, windowSeconds: 900 },
+  refreshIp: { name: 'auth.refresh.ip', capacity: 30, windowSeconds: 300 },
+  refreshFamily: { name: 'auth.refresh.family', capacity: 10, windowSeconds: 60 },
+  logoutSid: { name: 'auth.logout.sid', capacity: 10, windowSeconds: 60 },
+  meUid: { name: 'me.get.uid', capacity: 60, windowSeconds: 60 }
+} as const satisfies Record<string, BucketRule>;
+
+export const LOGIN_DELAYS_SECONDS = [1, 2, 4, 8, 16, 30] as const;
+const LOGIN_FAILURE_RESET_SECONDS = 900;
+
+export class RateLimitedError extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super('rate limited');
+    this.name = 'RateLimitedError';
+  }
+}
+
+export class RateLimiter {
+  constructor(
+    private readonly store: RateLimitStore,
+    private readonly hmacKey: Uint8Array,
+    private readonly now: () => Date = () => new Date()
+  ) {}
+
+  keyHash(name: string, value: string): string {
+    return createHmac('sha256', this.hmacKey).update(name).update('\u0000').update(value).digest('hex');
+  }
+
+  /** Takes one token from every bucket; throws RateLimitedError with the largest wait. */
+  async consume(...buckets: Array<[BucketRule, string]>): Promise<void> {
+    let wait = 0;
+    for (const [rule, value] of buckets) {
+      const result = await this.store.take(this.keyHash(rule.name, value), rule.capacity, rule.capacity / rule.windowSeconds, this.now());
+      if (!result.allowed) wait = Math.max(wait, result.retryAfterSeconds);
+    }
+    if (wait > 0) throw new RateLimitedError(wait);
+  }
+
+  async assertNoLoginDelay(normalizedEmail: string): Promise<void> {
+    const wait = await this.store.delayRemaining(this.keyHash('auth.login.delay', normalizedEmail), this.now());
+    if (wait > 0) throw new RateLimitedError(wait);
+  }
+
+  /** Returns the delay (seconds) now in force for this email. */
+  async loginFailed(normalizedEmail: string): Promise<number> {
+    return this.store.recordFailure(this.keyHash('auth.login.delay', normalizedEmail), this.now(), LOGIN_DELAYS_SECONDS, LOGIN_FAILURE_RESET_SECONDS);
+  }
+
+  loginSucceeded(normalizedEmail: string): Promise<void> {
+    return this.store.clearFailures(this.keyHash('auth.login.delay', normalizedEmail));
+  }
+}
+
+/** Pure token-bucket step shared by both stores. */
+export function bucketStep(
+  state: { tokens: number; updatedAt: Date } | null,
+  capacity: number,
+  refillPerSec: number,
+  now: Date
+): { tokens: number; result: TakeResult } {
+  const elapsed = state ? Math.max(0, (now.getTime() - state.updatedAt.getTime()) / 1000) : 0;
+  const available = state ? Math.min(capacity, state.tokens + elapsed * refillPerSec) : capacity;
+  if (available >= 1) return { tokens: available - 1, result: { allowed: true, retryAfterSeconds: 0 } };
+  const retryAfterSeconds = Math.max(1, Math.ceil((1 - available) / refillPerSec));
+  return { tokens: available, result: { allowed: false, retryAfterSeconds } };
+}
+
+export function delayFor(failures: number, delaysSeconds: readonly number[]): number {
+  if (failures <= 0 || delaysSeconds.length === 0) return 0;
+  return delaysSeconds[Math.min(failures, delaysSeconds.length) - 1] ?? 0;
+}

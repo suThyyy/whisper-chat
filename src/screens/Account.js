@@ -1,49 +1,32 @@
-import React, { useState } from 'react';
-import { signOut, deleteUser } from 'firebase/auth';
-import { doc, deleteDoc } from 'firebase/firestore';
+import React, { useState, useContext } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { View, Alert, ScrollView, StyleSheet } from 'react-native';
 
 import Cell from '../components/Cell';
-import { auth, database } from '../config/firebase';
 import { colors, layout, spacing } from '../config/constants';
-import { ensureCurrentUserProfile } from '../services/userService';
+import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
 
 const Account = () => {
+  const { logout } = useContext(AuthenticatedUserContext);
   const [activeAction, setActiveAction] = useState(null);
 
   const onSignOut = async () => {
     try {
       setActiveAction('logout');
-      await signOut(auth);
+      await logout();
     } catch (error) {
-      Alert.alert('Logout failed', error.message);
+      Alert.alert('Logout failed', error?.message || 'Unable to sign out.');
     } finally {
       setActiveAction(null);
     }
   };
 
-  const deleteAccount = async () => {
-    const currentUser = auth?.currentUser;
-    const userId = currentUser?.uid;
-
-    if (!currentUser || !userId) {
-      Alert.alert('Delete failed', 'You must be signed in to delete your account.');
+  const onDeleteAccount = () => {
+    if (activeAction) {
       return;
     }
 
-    try {
-      setActiveAction('delete');
-      await deleteDoc(doc(database, 'users', userId));
-      await deleteUser(currentUser);
-    } catch (error) {
-      if (auth.currentUser) {
-        await ensureCurrentUserProfile(auth.currentUser).catch(() => {});
-      }
-      Alert.alert('Delete failed', error.message);
-    } finally {
-      setActiveAction(null);
-    }
+    Alert.alert('Chưa hỗ trợ', 'Chức năng xóa tài khoản chưa được hỗ trợ.');
   };
 
   return (
@@ -84,36 +67,11 @@ const Account = () => {
         <View style={styles.card}>
           <Cell
             title="Delete my account"
-            subtitle={
-              activeAction === 'delete'
-                ? 'Deleting your account...'
-                : 'Permanently remove your profile and local access'
-            }
+            subtitle="Chưa hỗ trợ"
             icon="trash-outline"
             tintColor={colors.red}
-            accessibilityHint="Shows a destructive confirmation before deleting your account"
-            onPress={() => {
-              if (activeAction) {
-                return;
-              }
-
-              Alert.alert(
-                'Delete account?',
-                'This permanently removes your auth user and profile from this Firebase project.',
-                [
-                  {
-                    text: 'Delete my account',
-                    style: 'destructive',
-                    onPress: deleteAccount,
-                  },
-                  {
-                    text: 'Cancel',
-                    style: 'cancel',
-                  },
-                ],
-                { cancelable: true }
-              );
-            }}
+            accessibilityHint="Account deletion is not supported yet"
+            onPress={onDeleteAccount}
             showForwardIcon={false}
           />
         </View>

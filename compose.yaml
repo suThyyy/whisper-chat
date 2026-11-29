@@ -22,11 +22,13 @@ services:
       HOST: 0.0.0.0
       PORT: 3000
       CIPHERTEXT_ROOT: /data/ciphertext
+      JWT_SIGNING_KEY_FILE: /run/secrets/jwt-signing.key
     depends_on:
       db:
         condition: service_healthy
     volumes:
       - ciphertext:/data/ciphertext
+      - ./infra/secrets/jwt-signing.key:/run/secrets/jwt-signing.key:ro
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/v1/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 5s

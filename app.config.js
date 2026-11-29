@@ -34,6 +34,7 @@ export default {
       'expo-font',
       'expo-notifications',
       'expo-video',
+      'expo-secure-store',
       './plugins/withGradleArch',
       './plugins/withNetworkSecurity',
     ],
