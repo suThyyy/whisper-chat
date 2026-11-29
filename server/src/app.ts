@@ -24,8 +24,8 @@ import {
   PrismaFileStore,
   registerFilesSlice
 } from './files/index.js';
+import { InMemoryAccessStore, PrismaAccessStore, registerAccessSlice } from './chats/index.js';
 import { InMemoryMessageStore, PrismaMessageStore, registerMessaging, type SqlClient } from './messages/index.js';
-import { emptyChats } from './messages/ports.js';
 import { InMemoryRateLimitStore, PrismaRateLimitStore, type RateLimitStore } from './rate-limit/index.js';
 import { SessionSocketRegistry } from './sessions/index.js';
 
@@ -199,17 +199,23 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
   const ciphertextRoot =
     options.ciphertextRoot ?? process.env.CIPHERTEXT_ROOT ?? join(tmpdir(), 'whisperchat-ciphertext-local');
 
+  const access = registerAccessSlice(app, {
+    tokens: auth.verifier,
+    store: db ? new PrismaAccessStore(db) : new InMemoryAccessStore(),
+    now
+  });
+
   const messaging = registerMessaging(app, io, {
     tokens: auth.verifier,
     deviceKeys: auth.deviceKeys,
-    chats: emptyChats,
+    chats: access.chats,
     store: messageStore,
     now
   });
   registerFilesSlice(app, {
     tokens: auth.verifier,
     deviceKeys: auth.deviceKeys,
-    chats: emptyChats,
+    chats: access.chats,
     files: fileStore,
     controls: controlStore,
     volume: new FileVolume(ciphertextRoot),

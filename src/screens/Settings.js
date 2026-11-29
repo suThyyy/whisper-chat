@@ -1,18 +1,20 @@
 import PropTypes from 'prop-types';
-import React, { useCallback } from 'react';
+import React, { useContext, useCallback } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { View, Alert, Share, ScrollView, StyleSheet } from 'react-native';
 
 import Cell from '../components/Cell';
-import { auth } from '../config/firebase';
 import ContactRow from '../components/ContactRow';
 import { layout, spacing } from '../config/constants';
+import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
 
 const Settings = ({ navigation }) => {
+  const { user } = useContext(AuthenticatedUserContext);
+
   const handleInviteFriend = useCallback(async () => {
     try {
       await Share.share({
-        message: 'Check out WhisperChat, a real-time chat app built with Expo and Firebase.',
+        message: 'Check out WhisperChat, an end-to-end encrypted chat app.',
       });
     } catch (error) {
       Alert.alert('Unable to share', error.message);
@@ -29,8 +31,8 @@ const Settings = ({ navigation }) => {
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.card}>
           <ContactRow
-            name={auth?.currentUser?.displayName ?? 'No name'}
-            subtitle={auth?.currentUser?.email ?? 'No email'}
+            name={user?.displayName || 'No name'}
+            subtitle={user?.email || 'No email'}
             style={styles.contactRow}
             onPress={handleOpenProfile}
           />
@@ -39,7 +41,7 @@ const Settings = ({ navigation }) => {
         <View style={styles.card}>
           <Cell
             title="Account"
-            subtitle="Privacy, logout, and account deletion"
+            subtitle="Privacy, logout, and account options"
             icon="key-outline"
             onPress={handleOpenAccount}
             iconColor="black"
@@ -57,7 +59,7 @@ const Settings = ({ navigation }) => {
 
           <Cell
             title="About"
-            subtitle="Project details and Firebase setup model"
+            subtitle="Project details and app information"
             icon="information-circle-outline"
             iconColor="black"
             onPress={handleOpenAbout}

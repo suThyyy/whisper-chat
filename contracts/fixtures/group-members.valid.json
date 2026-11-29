@@ -1,0 +1,24 @@
+{
+  "chatId": "30000000-0000-4000-8000-000000000002",
+  "myRole": "admin",
+  "members": [
+    {
+      "userId": "20000000-0000-4000-8000-000000000001",
+      "displayName": "An Nguyen",
+      "role": "owner",
+      "joinedAt": 1795852800000
+    },
+    {
+      "userId": "20000000-0000-4000-8000-000000000002",
+      "displayName": "Binh Tran",
+      "role": "admin",
+      "joinedAt": 1795856400000
+    },
+    {
+      "userId": "20000000-0000-4000-8000-000000000003",
+      "displayName": "Chi Le",
+      "role": "member",
+      "joinedAt": 1795860000000
+    }
+  ]
+}

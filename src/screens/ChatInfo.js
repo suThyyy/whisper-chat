@@ -1,61 +1,246 @@
 import PropTypes from 'prop-types';
 import { Ionicons } from '@expo/vector-icons';
-import { doc, getDoc } from 'firebase/firestore';
-import React, { useMemo, useState, useEffect } from 'react';
+import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { View, Text, Alert, FlatList, StyleSheet } from 'react-native';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Text,
+  View,
+  Alert,
+  FlatList,
+  StyleSheet,
+  TouchableOpacity,
+  ActivityIndicator,
+} from 'react-native';
 
 import Cell from '../components/Cell';
-import { database } from '../config/firebase';
+import { groupsApi } from '../api/groupsApi';
+import { buildInitials } from '../utils/chat';
+import { l2Session } from '../services/l2Session';
+import { resolveChatsAdapter } from '../services/l2Chats';
 import { colors, layout, spacing } from '../config/constants';
-import { buildInitials, dedupeUsersByEmail } from '../utils/chat';
+import { friendsApi, createSessionRequest, ACTION_FAILED_MESSAGE } from '../api/friendsApi';
+
+const ROLE_LABELS = {
+  admin: 'Quản trị viên',
+  member: 'Thành viên',
+  owner: 'Chủ nhóm',
+};
+
+const findChatType = async (adapter, chatId, cursor) => {
+  const page = await adapter.listChats({ cursor });
+  const chat = page.items.find((item) => item.id === chatId);
+
+  if (chat) {
+    return chat.type;
+  }
+
+  return page.nextCursor ? findChatType(adapter, chatId, page.nextCursor) : null;
+};
 
 const ChatInfo = ({ route }) => {
+  const navigation = useNavigation();
   const { chatId, chatName } = route.params;
-  const [users, setUsers] = useState([]);
-  const [groupName, setGroupName] = useState('');
+  const [chatType, setChatType] = useState(null);
+  const [myRole, setMyRole] = useState(null);
+  const [members, setMembers] = useState([]);
+  const [selfId, setSelfId] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [busyUserId, setBusyUserId] = useState(null);
+  const [errorMessage, setErrorMessage] = useState('');
 
   useEffect(() => {
-    const fetchChatInfo = async () => {
-      try {
-        const chatRef = doc(database, 'chats', chatId);
-        const chatDoc = await getDoc(chatRef);
+    let isActive = true;
 
-        if (chatDoc.exists()) {
-          const chatData = chatDoc.data();
-          if (chatData) {
-            if (Array.isArray(chatData.users)) {
-              setUsers(chatData.users);
-            }
-            if (chatData.groupName) {
-              setGroupName(chatData.groupName);
-            }
-          } else {
-            setUsers([]);
-          }
-        } else {
-          Alert.alert('Error', 'Chat does not exist');
-        }
-      } catch (error) {
-        Alert.alert('Error', 'An error occurred while fetching chat info');
-        console.error('Error fetching chat info: ', error);
+    const load = async () => {
+      const identity = await l2Session.getDeviceIdentity();
+
+      if (!isActive) {
+        return;
       }
+
+      setSelfId(identity.userId);
+
+      try {
+        const response = await groupsApi.listGroupMembers({ chatId });
+
+        if (!isActive) {
+          return;
+        }
+
+        setChatType('group');
+        setMyRole(response.data?.myRole ?? null);
+        setMembers(response.data?.members ?? []);
+        return;
+      } catch (error) {
+        if (error?.status !== 404) {
+          throw error;
+        }
+      }
+
+      const adapter = resolveChatsAdapter({ request: createSessionRequest() });
+      const type = await findChatType(adapter, chatId);
+
+      if (type !== 'direct') {
+        throw new Error('CHAT_NOT_FOUND');
+      }
+
+      const roster = await adapter.getRoster(chatId);
+      const ids = [...new Set((roster.devices ?? []).map((device) => device.userId))];
+      let friendNames = {};
+
+      try {
+        const friends = await friendsApi.listFriends();
+
+        friendNames = Object.fromEntries(
+          (friends.data?.items ?? []).map((friend) => [friend.id, friend.displayName])
+        );
+      } catch (error) {
+        friendNames = {};
+      }
+
+      if (!isActive) {
+        return;
+      }
+
+      setChatType('direct');
+      setMyRole(null);
+      setMembers(
+        ids.map((userId) => ({
+          displayName: friendNames[userId] ?? 'Thành viên',
+          role: null,
+          userId,
+        }))
+      );
     };
 
-    fetchChatInfo();
+    load()
+      .catch(() => {
+        if (isActive) {
+          setErrorMessage(ACTION_FAILED_MESSAGE);
+        }
+      })
+      .finally(() => {
+        if (isActive) {
+          setIsLoading(false);
+        }
+      });
+
+    return () => {
+      isActive = false;
+    };
   }, [chatId]);
 
-  const renderUser = ({ item }) => (
-    <View style={styles.userContainer}>
-      <Ionicons name="person-outline" size={30} color={colors.primary} />
-      <View style={styles.userInfo}>
-        <Text style={styles.userName}>{item.name}</Text>
-        <Text style={styles.userEmail}>{item.email}</Text>
-      </View>
-    </View>
-  );
+  const isGroup = chatType === 'group';
+  const isOwner = isGroup && myRole === 'owner';
+  const canLeave = isGroup && Boolean(myRole) && myRole !== 'owner';
 
-  const uniqueUsers = useMemo(() => dedupeUsersByEmail(users), [users]);
+  const runAction = useCallback(async (userId, action) => {
+    setBusyUserId(userId);
+    setErrorMessage('');
+
+    try {
+      await action();
+    } catch (error) {
+      setErrorMessage(ACTION_FAILED_MESSAGE);
+    } finally {
+      setBusyUserId(null);
+    }
+  }, []);
+
+  const removeMember = (userId) => {
+    Alert.alert('Xóa thành viên', 'Xóa thành viên này khỏi nhóm?', [
+      { style: 'cancel', text: 'Hủy' },
+      {
+        style: 'destructive',
+        text: 'Xóa',
+        onPress: () =>
+          runAction(userId, async () => {
+            await groupsApi.removeGroupMember({ chatId, userId });
+            setMembers((previous) => previous.filter((member) => member.userId !== userId));
+          }),
+      },
+    ]);
+  };
+
+  const changeRole = (userId, role) =>
+    runAction(userId, async () => {
+      const response = await groupsApi.changeGroupRole({ chatId, role, userId });
+      const nextRole = response.data?.role ?? role;
+
+      setMembers((previous) =>
+        previous.map((member) =>
+          member.userId === userId ? { ...member, role: nextRole } : member
+        )
+      );
+    });
+
+  const leaveGroup = () => {
+    Alert.alert('Rời nhóm', 'Bạn có chắc muốn rời nhóm này?', [
+      { style: 'cancel', text: 'Hủy' },
+      {
+        style: 'destructive',
+        text: 'Rời nhóm',
+        onPress: () =>
+          runAction(selfId, async () => {
+            await groupsApi.leaveGroup({ chatId });
+            navigation.popToTop();
+          }),
+      },
+    ]);
+  };
+
+  const renderMember = ({ item: member }) => {
+    const isSelf = member.userId === selfId;
+    const isBusy = busyUserId === member.userId;
+    const { role } = member;
+    const showRoleAction = isOwner && !isSelf && role !== 'owner';
+    const showRemoveAction =
+      isGroup &&
+      !isSelf &&
+      (myRole === 'owner' || (myRole === 'admin' && role === 'member'));
+    const displayName = isSelf ? 'Bạn' : member.displayName || 'Thành viên';
+
+    return (
+      <View style={styles.memberRow}>
+        <Ionicons name="person-outline" size={30} color={colors.primary} />
+        <View style={styles.memberInfo}>
+          <Text style={styles.memberName}>{displayName}</Text>
+          {role && ROLE_LABELS[role] ? (
+            <Text style={styles.memberRole}>{ROLE_LABELS[role]}</Text>
+          ) : null}
+        </View>
+
+        {isBusy && <ActivityIndicator color={colors.teal} />}
+
+        {showRoleAction && (
+          <TouchableOpacity
+            accessibilityLabel={`${role === 'admin' ? 'Gỡ quản trị' : 'Đặt quản trị'} ${displayName}`}
+            accessibilityRole="button"
+            disabled={isBusy}
+            onPress={() => changeRole(member.userId, role === 'admin' ? 'member' : 'admin')}
+            style={styles.actionButton}
+          >
+            <Text style={styles.actionLabel}>
+              {role === 'admin' ? 'Gỡ quản trị' : 'Đặt quản trị'}
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {showRemoveAction && (
+          <TouchableOpacity
+            accessibilityLabel={`Xóa ${displayName}`}
+            accessibilityRole="button"
+            disabled={isBusy}
+            onPress={() => removeMember(member.userId)}
+            style={styles.actionButton}
+          >
+            <Text style={[styles.actionLabel, styles.dangerLabel]}>Xóa</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  };
 
   return (
     <SafeAreaView style={styles.container}>
@@ -64,14 +249,8 @@ const ChatInfo = ({ route }) => {
           <Text style={styles.avatarLabel}>{buildInitials(chatName)}</Text>
         </View>
         <View style={styles.chatHeader}>
-          {groupName ? (
-            <>
-              <Text style={styles.groupLabel}>Group</Text>
-              <Text style={styles.chatTitle}>{chatName}</Text>
-            </>
-          ) : (
-            <Text style={styles.chatTitle}>{chatName}</Text>
-          )}
+          {isGroup ? <Text style={styles.groupLabel}>Nhóm</Text> : null}
+          <Text style={styles.chatTitle}>{chatName}</Text>
         </View>
       </View>
 
@@ -83,18 +262,43 @@ const ChatInfo = ({ route }) => {
         style={styles.cell}
       />
 
-      <Text style={styles.usersTitle}>Members</Text>
-      <FlatList
-        data={uniqueUsers}
-        renderItem={renderUser}
-        keyExtractor={(item) => item.email}
-        contentContainerStyle={styles.usersList}
-      />
+      {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
+
+      <Text style={styles.usersTitle}>Thành viên</Text>
+      {isLoading ? (
+        <ActivityIndicator color={colors.teal} style={styles.loading} />
+      ) : (
+        <FlatList
+          data={members}
+          renderItem={renderMember}
+          keyExtractor={(member) => member.userId}
+          contentContainerStyle={styles.usersList}
+        />
+      )}
+
+      {canLeave && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          disabled={busyUserId !== null}
+          onPress={leaveGroup}
+          style={styles.leaveButton}
+        >
+          <Text style={styles.leaveLabel}>Rời nhóm</Text>
+        </TouchableOpacity>
+      )}
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
+  actionButton: {
+    paddingHorizontal: spacing.xs,
+    paddingVertical: spacing.xxs,
+  },
+  actionLabel: {
+    color: colors.primary,
+    fontSize: 14,
+  },
   avatar: {
     alignItems: 'center',
     alignSelf: 'center',
@@ -130,6 +334,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#F8FAFC',
     flex: 1,
   },
+  dangerLabel: {
+    color: colors.red,
+  },
+  errorText: {
+    color: colors.red,
+    fontSize: 14,
+    marginBottom: spacing.xs,
+    marginHorizontal: layout.pageInset,
+  },
   groupLabel: {
     color: colors.primary,
     fontSize: 16,
@@ -140,7 +353,34 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
     marginTop: layout.pageTopInset,
   },
-  userContainer: {
+  leaveButton: {
+    alignItems: 'center',
+    marginHorizontal: layout.pageInset,
+    marginTop: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  leaveLabel: {
+    color: colors.red,
+    fontSize: 16,
+    fontWeight: '500',
+  },
+  loading: {
+    marginTop: spacing.lg,
+  },
+  memberInfo: {
+    flex: 1,
+    marginLeft: spacing.sm,
+  },
+  memberName: {
+    color: '#333',
+    fontSize: 16,
+    fontWeight: '500',
+  },
+  memberRole: {
+    color: '#666',
+    fontSize: 14,
+  },
+  memberRow: {
     alignItems: 'center',
     backgroundColor: 'white',
     borderBottomColor: '#eee',
@@ -148,18 +388,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
-  },
-  userEmail: {
-    color: '#666',
-    fontSize: 14,
-  },
-  userInfo: {
-    marginLeft: spacing.sm,
-  },
-  userName: {
-    color: '#333',
-    fontSize: 16,
-    fontWeight: '500',
   },
   usersList: {
     backgroundColor: 'white',
