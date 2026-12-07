@@ -949,6 +949,26 @@ export const createKeyDirectory = ({
     return accepted;
   };
 
+  /**
+   * This user removed the member themselves: do not wait for a roster without them, because they
+   * (or a malicious server) could rejoin before the next fetch and stay trusted.
+   */
+  const forgetMember = async (chatId, userId) => {
+    await load();
+
+    const entry = chatMembers.get(chatId);
+
+    if (!entry || entry.type !== 'group' || !entry.members.includes(userId)) {
+      return false;
+    }
+
+    entry.members = entry.members.filter((uid) => uid !== userId);
+    verified.delete(userId);
+    await persist();
+
+    return true;
+  };
+
   /** Promote pending keys (for `devices`, or all pending keys if omitted) into `pins`. */
   const acceptPending = async (devices) => {
     await load();
@@ -1140,6 +1160,7 @@ export const createKeyDirectory = ({
   return {
     acceptMembers,
     acceptPending,
+    forgetMember,
     getChatRecord,
     isCorrupted: () => corrupted,
     isPending,

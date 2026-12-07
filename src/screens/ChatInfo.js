@@ -20,6 +20,7 @@ import { buildInitials } from '../utils/chat';
 import { l2Session } from '../services/l2Session';
 import AppTextInput from '../components/AppTextInput';
 import { resolveChatsAdapter } from '../services/l2Chats';
+import { getL2ChatRuntime } from '../realtime/l2ChatRuntime';
 import { colors, layout, spacing } from '../config/constants';
 import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
 import { friendsApi, createSessionRequest, ACTION_FAILED_MESSAGE } from '../api/friendsApi';
@@ -166,6 +167,7 @@ const ChatInfo = ({ route, reauthenticate: injectedReauth }) => {
         onPress: () =>
           runAction(userId, async () => {
             await groupsApi.removeGroupMember({ chatId, userId });
+            await getL2ChatRuntime().forgetMember(chatId, userId);
             setMembers((previous) => previous.filter((member) => member.userId !== userId));
           }),
       },

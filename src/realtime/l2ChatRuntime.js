@@ -2437,6 +2437,11 @@ export const createL2ChatRuntime = (deps = {}) => {
   return {
     acceptPendingKeys,
     acceptPendingMembers: acceptPendingKeys,
+    forgetMember: async (chatId, userId) => {
+      await loadKeyDirectorySafe(chatId);
+
+      return keyDirectory.forgetMember(chatId, userId);
+    },
     attachmentCache,
     clearChat: clearChatForMe,
     flushOutbox,
