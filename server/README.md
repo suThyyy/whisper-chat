@@ -21,13 +21,15 @@ Thay IP bằng địa chỉ Wi-Fi/Ethernet của máy chạy gateway. Script t�
 ```powershell
 docker compose config
 docker compose build gateway
+docker compose up -d db
+.\infra\scripts\Initialize-DbRole.ps1 -Verify
+docker compose run --rm migrate
 docker compose up -d
-docker compose run --rm gateway npm run migrate
 docker compose ps
 curl.exe --noproxy "*" --ssl-no-revoke --cacert infra/public/ca.crt --resolve whisperchat.local:8443:127.0.0.1 https://whisperchat.local:8443/v1/health
 ```
 
-PostgreSQL chỉ ở mạng Docker, không publish port. TLS gateway được publish tại `https://whisperchat.local:8443`; `/v1/health` phải trả `{"status":"ready"}`. `--ssl-no-revoke` chỉ tránh kiểm tra CRL không tồn tại của CA demo khi dùng Windows Schannel; xác minh chuỗi và hostname vẫn bật.
+`Initialize-DbRole.ps1` là script idempotent tạo role `whisperchat_gateway` (chỉ có `CONNECT`, `USAGE` schema `public`, `SELECT/INSERT/UPDATE/DELETE` trên bảng và `USAGE/SELECT` trên sequence kể cả bảng tương lai; không superuser/CREATE/DROP), sao lưu `server/.env` trước khi cập nhật `DATABASE_URL` sang role gateway và giữ `MIGRATION_DATABASE_URL` cho role owner (`POSTGRES_USER`) để chạy qua `docker compose run --rm migrate`. PostgreSQL chỉ ở mạng Docker, không publish port. TLS gateway được publish tại `https://whisperchat.local:8443`; `/v1/health` phải trả `{"status":"ready"}`. `--ssl-no-revoke` chỉ tránh kiểm tra CRL không tồn tại của CA demo khi dùng Windows Schannel; xác minh chuỗi và hostname vẫn bật.
 
 ## Chạy kiểm tra cục bộ
 

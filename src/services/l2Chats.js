@@ -14,7 +14,12 @@
  * receive path can still pin keys, but the sender refuses to encrypt
  * (ROSTER_REVISION_UNAVAILABLE) instead of guessing a revision.
  */
-import { normalizeRoster, computeRosterHash } from '../security';
+import { ed25519Verify } from '../security/primitives';
+import { deviceBundleSigningBytes } from '../platform/security/authSigning';
+import { fromBase64Url, normalizeRoster, computeRosterHash } from '../security';
+
+const KEY_BYTES = 32;
+const SIGNATURE_BYTES = 64;
 
 const encodeSegment = (value) => encodeURIComponent(String(value));
 
@@ -82,8 +87,39 @@ export const parseRosterRevision = (value, { membershipRevision, devices }) => {
   };
 };
 
-/** Validate a Roster response; throws ROSTER_INVALID on any inconsistency. */
-export const parseRosterResponse = (data, chatId) => {
+/** Verify a RosterDevice self-signature (`whisperchat/device-bundle/v1`). */
+export const verifyDeviceBundleSignature = (device) => {
+  if (
+    !device ||
+    typeof device !== 'object' ||
+    typeof device.deviceId !== 'string' ||
+    !Number.isSafeInteger(device.keyVersion) ||
+    device.keyVersion < 1 ||
+    typeof device.x25519Public !== 'string' ||
+    typeof device.ed25519Public !== 'string' ||
+    typeof device.bundleSignature !== 'string'
+  ) {
+    return false;
+  }
+
+  try {
+    const publicKey = fromBase64Url(device.ed25519Public, KEY_BYTES);
+    const signature = fromBase64Url(device.bundleSignature, SIGNATURE_BYTES);
+    const message = deviceBundleSigningBytes({
+      deviceId: device.deviceId,
+      ed25519Public: device.ed25519Public,
+      keyVersion: device.keyVersion,
+      x25519Public: device.x25519Public,
+    });
+
+    return ed25519Verify(signature, message, publicKey) === true;
+  } catch (error) {
+    return false;
+  }
+};
+
+/** Validate a Roster response; throws ROSTER_INVALID or INVALID_BUNDLE_SIGNATURE. */
+export const parseRosterResponse = (data, chatId, { verifySignatures = true } = {}) => {
   if (
     !data ||
     typeof data !== 'object' ||
@@ -95,27 +131,47 @@ export const parseRosterResponse = (data, chatId) => {
     throw makeError('ROSTER_INVALID', 'Roster response is invalid');
   }
 
-  let devices;
-
-  try {
-    devices = normalizeRoster(
-      data.devices.map((device) => ({
-        deviceId: device.deviceId,
-        ed25519Public: device.ed25519Public,
-        keyVersion: device.keyVersion,
-        userId: device.userId,
-        x25519Public: device.x25519Public,
-      }))
-    );
-  } catch (error) {
-    throw makeError('ROSTER_INVALID', 'Roster response is invalid');
+  if (verifySignatures && !data.devices.every(verifyDeviceBundleSignature)) {
+    throw makeError('INVALID_BUNDLE_SIGNATURE', 'Roster device bundle signature is invalid');
   }
 
-  const rosterHash = computeRosterHash(devices);
+  let devices = [];
+  let rosterHash = typeof data.rosterHash === 'string' ? data.rosterHash : null;
 
-  if (rosterHash !== data.rosterHash) {
-    throw makeError('ROSTER_INVALID', 'Roster hash does not match its devices');
+  if (data.devices.length > 0) {
+    try {
+      devices = normalizeRoster(
+        data.devices.map((device) => ({
+          deviceId: device.deviceId,
+          ed25519Public: device.ed25519Public,
+          keyVersion: device.keyVersion,
+          userId: device.userId,
+          x25519Public: device.x25519Public,
+        }))
+      );
+    } catch (error) {
+      throw makeError('ROSTER_INVALID', 'Roster response is invalid');
+    }
+
+    rosterHash = computeRosterHash(devices);
+
+    if (rosterHash !== data.rosterHash) {
+      throw makeError('ROSTER_INVALID', 'Roster hash does not match its devices');
+    }
   }
+
+  const metaByRef = new Map(
+    data.devices.map((device) => [
+      `${device.userId}|${device.deviceId}|${device.keyVersion}`,
+      {
+        bundleSignature: device.bundleSignature,
+        displayName:
+          typeof device.displayName === 'string' && device.displayName.trim()
+            ? device.displayName.trim()
+            : null,
+      },
+    ])
+  );
 
   return {
     chatId,
@@ -125,6 +181,17 @@ export const parseRosterResponse = (data, chatId) => {
     rosterRevision: parseRosterRevision(data.rosterRevision, {
       devices,
       membershipRevision: data.membershipRevision,
+    }),
+    signedDevices: devices.map((device) => {
+      const meta = metaByRef.get(`${device.userId}|${device.deviceId}|${device.keyVersion}`);
+
+      return {
+        ...device,
+        ...(meta && typeof meta.bundleSignature === 'string'
+          ? { bundleSignature: meta.bundleSignature }
+          : {}),
+        ...(meta && meta.displayName ? { displayName: meta.displayName } : {}),
+      };
     }),
   };
 };

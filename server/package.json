@@ -11,7 +11,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/src/index.js",
     "test": "vitest run",
-    "test:pg": "vitest run --no-file-parallelism test/message-store.pg.test.ts test/files-store.pg.test.ts test/access-store.pg.test.ts",
+    "test:pg": "vitest run --no-file-parallelism test/message-store.pg.test.ts test/files-store.pg.test.ts test/access-store.pg.test.ts test/auth-store.pg.test.ts test/p3-l1-store.pg.test.ts",
     "lint": "eslint src test eslint.config.js",
     "prisma:generate": "prisma generate",
     "migrate": "prisma migrate deploy",

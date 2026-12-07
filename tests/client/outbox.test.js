@@ -1,10 +1,6 @@
 jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 );
-// The legacy Firebase half of chatMessageService is not under test; stub its imports so the
-// module loads without Expo app config (Constants.expoConfig.extra.apiKey).
-jest.mock('firebase/firestore', () => ({}));
-jest.mock('../../src/config/firebase', () => ({ auth: { currentUser: null }, database: {} }));
 
 const { ApiError } = require('../../src/api/messagesApi');
 const {

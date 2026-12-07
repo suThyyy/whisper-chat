@@ -1,13 +1,13 @@
 import 'react-native-get-random-values';
 import { registerRootComponent } from 'expo';
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useContext } from 'react';
 import { MenuProvider } from 'react-native-popup-menu';
 import { usePreventScreenCapture } from 'expo-screen-capture';
 import { NavigationContainer } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
-import { View, StyleSheet, ActivityIndicator } from 'react-native';
+import React, { useRef, useState, useEffect, useContext } from 'react';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { Text, View, Appearance, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 
 import Chat from './screens/Chat';
 import Help from './screens/Help';
@@ -27,7 +27,10 @@ import ChatInfo from './screens/ChatInfo';
 import { colors } from './config/constants';
 import ChatMenu from './components/ChatMenu';
 import LockScreen from './screens/LockScreen';
+import { devicesApi } from './api/devicesApi';
 import ChatHeader from './components/ChatHeader';
+import { AUTH_STATUS } from './platform/security/authSession';
+import QaBanner, { isQaCaptureEnabled } from './components/QaBanner';
 import { configureNotifications } from './services/notificationService';
 import { BiometricLockContext, BiometricLockProvider } from './contexts/BiometricLockContext';
 import { UnreadMessagesContext, UnreadMessagesProvider } from './contexts/UnreadMessagesContext';
@@ -35,6 +38,14 @@ import {
   AuthenticatedUserContext,
   AuthenticatedUserProvider,
 } from './contexts/AuthenticatedUserContext';
+import {
+  INTEGRITY_WARNINGS,
+  checkDeviceIntegrity,
+  reportIntegrityFindings,
+} from './platform/integrity';
+
+// The UI only has a light palette; without this, system dark mode recolors native widgets.
+Appearance.setColorScheme('light');
 
 const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -56,10 +67,21 @@ const TabNavigator = () => {
         headerShown: true,
       })}
     >
-      <Tab.Screen name="Chats" options={{ tabBarBadge: unreadCount > 0 ? unreadCount : null }}>
+      <Tab.Screen
+        name="Chats"
+        options={{
+          tabBarAccessibilityLabel: 'Trò chuyện',
+          tabBarBadge: unreadCount > 0 ? unreadCount : null,
+          title: 'Trò chuyện',
+        }}
+      >
         {() => <Chats />}
       </Tab.Screen>
-      <Tab.Screen name="Settings" component={Settings} />
+      <Tab.Screen
+        name="Settings"
+        component={Settings}
+        options={{ tabBarAccessibilityLabel: 'Cài đặt', title: 'Cài đặt' }}
+      />
     </Tab.Navigator>
   );
 };
@@ -85,16 +107,16 @@ const MainStack = () => (
         ),
       })}
     />
-    <Stack.Screen name="Users" component={Users} options={{ title: 'Select User' }} />
-    <Stack.Screen name="Profile" component={Profile} />
-    <Stack.Screen name="About" component={About} />
-    <Stack.Screen name="Help" component={Help} />
-    <Stack.Screen name="Account" component={Account} />
-    <Stack.Screen name="Devices" component={Devices} options={{ title: 'Devices & Sessions' }} />
-    <Stack.Screen name="Admin" component={Admin} options={{ title: 'Admin' }} />
-    <Stack.Screen name="Group" component={Group} options={{ title: 'New Group' }} />
-    <Stack.Screen name="ChatInfo" component={ChatInfo} options={{ title: 'Chat Information' }} />
-    <Stack.Screen name="Friends" component={Friends} options={{ title: 'Friends' }} />
+    <Stack.Screen name="Users" component={Users} options={{ title: 'Tìm người dùng' }} />
+    <Stack.Screen name="Profile" component={Profile} options={{ title: 'Hồ sơ' }} />
+    <Stack.Screen name="About" component={About} options={{ title: 'Giới thiệu' }} />
+    <Stack.Screen name="Help" component={Help} options={{ title: 'Trợ giúp' }} />
+    <Stack.Screen name="Account" component={Account} options={{ title: 'Tài khoản' }} />
+    <Stack.Screen name="Devices" component={Devices} options={{ title: 'Thiết bị & Phiên' }} />
+    <Stack.Screen name="Admin" component={Admin} options={{ title: 'Quản trị' }} />
+    <Stack.Screen name="Group" component={Group} options={{ title: 'Nhóm mới' }} />
+    <Stack.Screen name="ChatInfo" component={ChatInfo} options={{ title: 'Thông tin trò chuyện' }} />
+    <Stack.Screen name="Friends" component={Friends} options={{ title: 'Bạn bè' }} />
   </Stack.Navigator>
 );
 
@@ -118,8 +140,44 @@ const PrivacyCover = () => (
 );
 
 const RootNavigator = () => {
-  const { user } = useContext(AuthenticatedUserContext);
+  const { sessionId, status, user } = useContext(AuthenticatedUserContext);
   const { covered, locked } = useContext(BiometricLockContext);
+  const [integrityKinds, setIntegrityKinds] = useState([]);
+  const [dismissedBanner, setDismissedBanner] = useState(false);
+  const reportedSessionRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+
+    checkDeviceIntegrity()
+      .then((result) => {
+        if (active && result && Array.isArray(result.kinds)) {
+          setIntegrityKinds(result.kinds);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (status !== AUTH_STATUS.AUTHENTICATED) {
+      reportedSessionRef.current = null;
+      return;
+    }
+
+    const reportKey = sessionId || 'authenticated';
+
+    if (integrityKinds.length > 0 && reportedSessionRef.current !== reportKey) {
+      reportedSessionRef.current = reportKey;
+      reportIntegrityFindings({
+        kinds: integrityKinds,
+        reportEvent: devicesApi.reportSecurityEvent,
+      });
+    }
+  }, [integrityKinds, sessionId, status]);
 
   if (typeof user === 'undefined') {
     return (
@@ -137,6 +195,26 @@ const RootNavigator = () => {
 
   return (
     <View style={styles.root}>
+      <QaBanner />
+      {integrityKinds.length > 0 && !dismissedBanner ? (
+        <View
+          accessibilityRole="alert"
+          style={styles.integrityBanner}
+          testID="integrity-warning-banner"
+        >
+          <Ionicons name="warning-outline" size={18} color="#92400E" />
+          <Text style={styles.integrityText}>
+            {integrityKinds.map((kind) => INTEGRITY_WARNINGS[kind]).filter(Boolean).join(' ')}
+          </Text>
+          <TouchableOpacity
+            accessibilityLabel="Đóng cảnh báo bảo mật"
+            accessibilityRole="button"
+            onPress={() => setDismissedBanner(true)}
+          >
+            <Ionicons name="close" size={18} color="#92400E" />
+          </TouchableOpacity>
+        </View>
+      ) : null}
       <NavigationContainer>{content}</NavigationContainer>
       {user && covered ? <PrivacyCover /> : null}
     </View>
@@ -144,8 +222,13 @@ const RootNavigator = () => {
 };
 
 /* global __DEV__ */
-const App = () => {
+const ScreenCaptureGuard = () => {
   usePreventScreenCapture();
+  return null;
+};
+
+const App = () => {
+  const qaCaptureEnabled = isQaCaptureEnabled();
 
   useEffect(() => {
     configureNotifications();
@@ -165,6 +248,7 @@ const App = () => {
 
   return (
     <MenuProvider>
+      {!qaCaptureEnabled ? <ScreenCaptureGuard /> : null}
       <AuthenticatedUserProvider>
         <BiometricLockProvider>
           <UnreadMessagesProvider>
@@ -177,6 +261,21 @@ const App = () => {
 };
 
 const styles = StyleSheet.create({
+  integrityBanner: {
+    alignItems: 'center',
+    backgroundColor: '#FEF3C7',
+    borderBottomColor: '#FCD34D',
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  integrityText: {
+    color: '#92400E',
+    flex: 1,
+    fontSize: 12,
+    marginHorizontal: 8,
+  },
   loading: {
     alignItems: 'center',
     flex: 1,
@@ -198,4 +297,5 @@ const styles = StyleSheet.create({
   },
 });
 
+export { App, RootNavigator };
 export default registerRootComponent(App);

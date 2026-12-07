@@ -3,9 +3,11 @@
 Tài liệu kiểm chứng cấu hình bảo mật Android của **WhisperChat Secure** (`com.whisperchat.app`), đối chiếu **Amendment A2** (mục 2, 3, 8 trong `docs/plan/02-final-plan.md`), kịch bản demo **Q11** (`docs/plan/04-team-split-and-demo.md`) và **OWASP MASVS** (`MASVS-STORAGE`, `MASVS-NETWORK`, `MASVS-PLATFORM`, `MASVS-RESILIENCE`).
 
 Các quy tắc manifest và backup được tự động áp dụng trong mỗi lần `npx expo prebuild` thông qua các Expo config plugin:
-- `plugins/withAndroidHardening.js` (`allowBackup=false`, `dataExtractionRules`, `fullBackupContent`, `usesCleartextTraffic=false`, `exported=false` cho component ngoài launcher, `android.enableMinifyInReleaseBuilds=true`)
+- `plugins/withAndroidHardening.js` (`allowBackup=false`, `dataExtractionRules`, `fullBackupContent`, `usesCleartextTraffic=false`, `exported=false` cho component ngoài launcher, `android.enableMinifyInReleaseBuilds=true`, chỉ đặt `debuggable=true` khi `EXPO_PUBLIC_QA_CAPTURE=1` ở bản QA nội bộ)
 - `plugins/withNetworkSecurity.js` (`networkSecurityConfig`, cấm cleartext, không tin user CA ở release, `<pin-set>` SPKI cho gateway)
 - `plugins/withGradleArch.js` (giới hạn ABI `arm64-v8a,x86_64`, cấu hình CMake)
+- `plugins/withReleaseSigning.js` (đọc đường dẫn properties keystore từ `WHISPERCHAT_KEYSTORE_PROPERTIES`; fail build nếu đặt biến mà thiếu file, không âm thầm quay về debug key)
+- `expo-camera` plugin (bật quyền `CAMERA` với mô tả tiếng Việt để quét mã QR Safety Number; tắt `recordAudioAndroid: false`, `microphonePermission: false`)
 
 ---
 
@@ -19,10 +21,11 @@ Các quy tắc manifest và backup được tự động áp dụng trong mỗi 
 | `android.permission.USE_BIOMETRIC` / `USE_FINGERPRINT` | `expo-local-authentication` (merged từ AAR) | **Có** | Cổng khóa sinh trắc học (S7, H6) qua `BiometricPrompt` & Android Keystore | Giữ nguyên |
 | `android.permission.READ_EXTERNAL_STORAGE` (`maxSdkVersion="32"`) | `expo-image-picker` / template Android ≤ 12 | **Có điều kiện** | Chọn ảnh/tệp đính kèm trên Android ≤ 12; Android 13+ dùng Photo Picker / SAF không cần quyền rộng | Giới hạn `maxSdkVersion="32"` |
 | `android.permission.WRITE_EXTERNAL_STORAGE` (`maxSdkVersion="32"`) | Template Android ≤ 12 | **Có điều kiện** | Tương thích lưu tệp tạm trên Android ≤ 12; không dùng trên Android 13+ | Giới hạn `maxSdkVersion="32"`; xóa nếu không cần trên API ≤ 32 |
-| `android.permission.RECORD_AUDIO` | Template `expo-video` / prebuild mặc định | **Không** | Phiên bản MVP chưa hỗ trợ ghi âm / gọi thoại | Kiểm tra merged manifest release; loại bỏ bằng `tools:node="remove"` nếu không dùng |
-| `android.permission.SYSTEM_ALERT_WINDOW` | React Native DevSupport (chỉ phục vụ Dev Menu / RedBox) | **Không** | Không cần ở bản release; rủi ro overlay nếu giữ lại | Chỉ nằm ở `debug` manifest; xác minh **không xuất hiện** trong merged `release` manifest |
+| `android.permission.CAMERA` | `expo-camera` plugin | **Có** | Quét mã QR Safety Number (F4 / Q2) để xác minh khóa công khai trực tiếp; không xin quyền micro | Giữ nguyên kèm giải trình quyền tiếng Việt; tắt `recordAudioAndroid: false` |
+| `android.permission.RECORD_AUDIO` | Template / AAR | **Không** | Phiên bản hiện tại không ghi âm / gọi thoại | Đã gỡ bằng `android.blockedPermissions` (`tools:node="remove"`) |
+| `android.permission.SYSTEM_ALERT_WINDOW` | React Native DevSupport | **Không** | Không cần ở bản release; rủi ro overlay nếu giữ lại | Đã gỡ bằng `android.blockedPermissions` (`tools:node="remove"`) |
 
-> **Các quyền nhạy cảm tuyệt đối KHÔNG xin:** `READ_CONTACTS`, `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `READ_SMS`, `READ_CALL_LOG`, `CAMERA` (nếu chưa bật quét QR; nếu bật quét QR Safety Number phải bổ sung giải trình riêng), `MANAGE_EXTERNAL_STORAGE`, `REQUEST_INSTALL_PACKAGES`.
+> **Các quyền nhạy cảm tuyệt đối KHÔNG xin:** `READ_CONTACTS`, `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `READ_SMS`, `READ_CALL_LOG`, `RECORD_AUDIO`, `SYSTEM_ALERT_WINDOW`, `MANAGE_EXTERNAL_STORAGE`, `REQUEST_INSTALL_PACKAGES`.
 
 ---
 
@@ -35,7 +38,7 @@ Các quy tắc manifest và backup được tự động áp dụng trong mỗi 
 | **Chặn Auto Backup (API ≤ 30)** | `fullBackupContent` loại trừ toàn bộ | `plugins/withAndroidHardening.js` sinh `res/xml/backup_rules.xml` loại trừ toàn bộ 5 domain và gắn `android:fullBackupContent="@xml/backup_rules"` | Kiểm tra file XML sinh ra sau `npx expo prebuild` |
 | **Component `exported=false`** | Mọi `activity`, `activity-alias`, `service`, `receiver`, `provider` ngoài launcher đặt `android:exported="false"` | `plugins/withAndroidHardening.js` chỉ giữ `android:exported="true"` cho `.MainActivity` có cặp `ACTION_MAIN` + `CATEGORY_LAUNCHER`; mọi component khác trong manifest ứng dụng buộc `android:exported="false"` | Duyệt toàn bộ thẻ component trong `merged_manifests/release/processReleaseMainManifest/AndroidManifest.xml`; với component từ thư viện ngoài (vd. FCM receiver), chỉ giữ `exported="true"` khi có bảo vệ `android:permission` mức hệ thống (`com.google.android.c2dm.permission.SEND`) |
 | **Deep link** | Không mở deep link không kiểm soát; nếu có phải validate tham số | Ứng dụng hiện **không** khai báo custom URL scheme/App Link trên `.MainActivity` | Xác nhận `.MainActivity` chỉ có duy nhất `MAIN`/`LAUNCHER` intent-filter |
-| **Cấm `debuggable` ở release** | `android:debuggable` không xuất hiện hoặc `false` trong release APK | AGP tự đặt `debuggable=false` cho `buildTypes.release`; không hard-code `android:debuggable="true"` trong manifest | `aapt2 dump badging app-release.apk` không có `application-debuggable` |
+| **Cấm `debuggable` ở release** | `android:debuggable` không xuất hiện hoặc `false` trong release APK | AGP tự đặt `debuggable=false` cho `buildTypes.release`; không hard-code `android:debuggable="true"` trong manifest (chỉ cho phép bật tạm khi build bản QA nội bộ với `EXPO_PUBLIC_QA_CAPTURE=1` có banner `"QA BUILD - KHÔNG DÙNG DEMO"`) | `aapt2 dump badging app-release.apk` không có `application-debuggable` |
 
 ---
 
@@ -70,7 +73,7 @@ Các quy tắc manifest và backup được tự động áp dụng trong mỗi 
 
 ## 5. Ký APK Release bằng Release Keystore riêng (A2 mục 8)
 
-> **Lưu ý hiện trạng:** File `android/app/build.gradle` sinh từ Expo template mặc định trỏ `buildTypes.release.signingConfig` vào `signingConfigs.debug`. Trước khi xuất bản APK release cho buổi demo/nộp bài, **bắt buộc** cấu hình release keystore riêng ngoài repo (không dùng `debug.keystore` và **tuyệt đối không commit** file `*.jks` / `*.keystore` hay mật khẩu vào git — `.gitignore` đã chặn `*.jks` và `*.keystore`).
+> **Triển khai chính thức:** `plugins/withReleaseSigning.js` đọc đường dẫn file `.properties` từ biến môi trường `WHISPERCHAT_KEYSTORE_PROPERTIES` (ví dụ `D:\secrets\whisperchat-release.properties`). Nếu biến `WHISPERCHAT_KEYSTORE_PROPERTIES` được đặt nhưng file không tồn tại hoặc thiếu khóa bắt buộc, quá trình prebuild và Gradle build sẽ **lỗi ngay lập tức**, tuyệt đối không âm thầm rơi về `signingConfigs.debug`. File `*.jks`, `*.keystore` và `*.properties` chứa mật khẩu luôn nằm ngoài repo và không bao giờ đưa vào git.
 
 ### 5.1 Tạo release keystore (lưu ngoài repo)
 
@@ -119,7 +122,9 @@ adb backup -f backup.ab com.whisperchat.app
 
 | Hạng mục | Trạng thái | Ghi chú |
 |---|---|---|
-| `plugins/withAndroidHardening.js` cài `allowBackup=false`, `dataExtractionRules`, `fullBackupContent`, `usesCleartextTraffic=false`, `exported=false`, R8 | **Đã triển khai & kiểm tra đơn vị** | Đăng ký trong `app.config.js` |
+| `plugins/withAndroidHardening.js` cài `allowBackup=false`, `dataExtractionRules`, `fullBackupContent`, `usesCleartextTraffic=false`, `exported=false`, R8, QA gate | **Đã triển khai & kiểm tra đơn vị** | Đăng ký trong `app.config.js`; mặc định `debuggable=false` và bật `usePreventScreenCapture` |
+| `plugins/withReleaseSigning.js` đọc `WHISPERCHAT_KEYSTORE_PROPERTIES` (fail-closed) | **Đã triển khai & kiểm tra đơn vị** | Đăng ký trong `app.config.js` |
+| `android.blockedPermissions` gỡ `SYSTEM_ALERT_WINDOW`, `RECORD_AUDIO` + `expo-camera` không micro | **Đã triển khai** | Kiểm chứng trên merged release manifest & `aapt2 dump permissions` |
 | `plugins/withNetworkSecurity.js` cấm cleartext, không trust user CA, SPKI `<pin-set>` | **Đã triển khai** | Đăng ký trong `app.config.js` |
 | `app.config.js` gắn `android.googleServicesFile` có điều kiện (`fs.existsSync`) | **Đã triển khai** | Tự động bỏ qua nếu máy không có `google-services.json` |
-| Kiểm tra merged release manifest, R8 mapping & chữ ký release APK thật | **Chờ bước build release APK cuối** | Chạy các lệnh mục 5.3 sau khi đóng băng code app |
+| Kiểm tra merged release manifest, R8 mapping & chữ ký release APK thật | **Đã kiểm chứng trên 3 APK arm64** | Xác minh `apksigner verify` cùng chữ ký release và `aapt2 dump badging/permissions` |

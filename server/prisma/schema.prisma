@@ -68,6 +68,8 @@ model User {
   passwordHash      String       @db.Text
   displayName       String       @db.VarChar(100)
   about             String       @default("") @db.VarChar(500)
+  avatarObjectKey   String?      @db.VarChar(128)
+  avatarMime        String?      @db.VarChar(32)
   globalRole        GlobalRole   @default(USER)
   disabledAt        DateTime?
   deletedAt         DateTime?

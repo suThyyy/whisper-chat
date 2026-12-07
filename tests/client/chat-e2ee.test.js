@@ -1,11 +1,9 @@
 jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 );
-// Legacy Firebase half of chatMessageService is not under test.
-jest.mock('firebase/firestore', () => ({}));
-jest.mock('../../src/config/firebase', () => ({ auth: { currentUser: null }, database: {} }));
 
 const helpers = require('../security/e2ee-helpers');
+const { signDeviceBundle } = require('../../src/platform/security/authSigning');
 const { createL2ChatRuntime } = require('../../src/realtime/l2ChatRuntime');
 const { parseRosterResponse, parseRosterRevision } = require('../../src/services/l2Chats');
 const {
@@ -325,9 +323,19 @@ describe('E2EE chat runtime (Lát 2)', () => {
     const { a, gateway, bob } = setup();
     await a.runtime.sendText(CHAT_ID, 'first');
     const swapped = sec.generateDeviceKeys();
+    const signedSwap = signDeviceBundle({
+      deviceId: bob.deviceId,
+      keyVersion: bob.keyVersion,
+      keys: swapped,
+    });
     gateway.state.rosterDevices = gateway.state.rosterDevices.map((device) =>
       device.deviceId === bob.deviceId
-        ? { ...device, ed25519Public: sec.toBase64Url(swapped.ed25519PublicKey), x25519Public: sec.toBase64Url(swapped.x25519PublicKey) }
+        ? {
+            ...device,
+            bundleSignature: signedSwap.bundleSignature,
+            ed25519Public: signedSwap.ed25519Public,
+            x25519Public: signedSwap.x25519Public,
+          }
         : device
     );
 
@@ -407,12 +415,19 @@ describe('history pager', () => {
 describe('roster adapter and sender counter', () => {
   it('rejects a roster whose rosterHash does not match its devices', () => {
     const group = helpers.makeGroup(2, 1);
-    const devices = group.roster;
+    const devices = group.devices.map((device) => ({
+      ...device.bundle,
+      bundleSignature: signDeviceBundle({
+        deviceId: device.deviceId,
+        keyVersion: device.keyVersion,
+        keys: device.keys,
+      }).bundleSignature,
+    }));
     const body = {
       chatId: CHAT_ID,
       devices,
       membershipRevision: 1,
-      rosterHash: sec.computeRosterHash(devices),
+      rosterHash: sec.computeRosterHash(group.roster),
       rosterRevision: group.rosterRevision,
     };
 
@@ -427,14 +442,15 @@ describe('roster adapter and sender counter', () => {
   });
 
   it('parses the contract fixture contracts/fixtures/roster.valid.json', () => {
+    // Contract fixtures carry a placeholder bundleSignature; signature verification has its own tests.
     const fixture = require('../../contracts/fixtures/roster.valid.json');
-    const parsed = parseRosterResponse(fixture, fixture.chatId);
+    const parsed = parseRosterResponse(fixture, fixture.chatId, { verifySignatures: false });
 
     expect(parsed.rosterRevision).toEqual(fixture.rosterRevision);
     expect(parsed.devices[0]).not.toHaveProperty('bundleSignature');
 
     const missing = require('../../contracts/fixtures/roster.invalid-missing-revision.json');
-    expect(parseRosterResponse(missing, missing.chatId).rosterRevision).toBeNull();
+    expect(parseRosterResponse(missing, missing.chatId, { verifySignatures: false }).rosterRevision).toBeNull();
   });
 
   it('drops a rosterRevision that leaves out a member owning a roster device', () => {

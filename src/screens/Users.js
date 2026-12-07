@@ -5,7 +5,6 @@ import {
   Text,
   View,
   FlatList,
-  TextInput,
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
@@ -13,6 +12,7 @@ import {
 
 import Cell from '../components/Cell';
 import { l2Session } from '../services/l2Session';
+import AppTextInput from '../components/AppTextInput';
 import { colors, layout, spacing } from '../config/constants';
 import { friendsApi, ACTION_FAILED_MESSAGE } from '../api/friendsApi';
 
@@ -110,7 +110,12 @@ const Users = () => {
       runAction(user.id, async () => {
         const response = await friendsApi.createDirectChat({ otherUserId: user.id });
 
-        navigation.navigate('Chat', { chatName: user.displayName, id: response.data.id });
+        navigation.navigate('Chat', {
+          chatName: user.displayName,
+          chatType: 'direct',
+          id: response.data.id,
+          peerUserId: user.id,
+        });
       }),
     [navigation, runAction]
   );
@@ -200,7 +205,7 @@ const Users = () => {
       />
 
       <View style={styles.searchRow}>
-        <TextInput
+        <AppTextInput
           autoCapitalize="none"
           autoCorrect={false}
           onChangeText={setQuery}

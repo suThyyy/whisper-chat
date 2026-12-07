@@ -358,6 +358,22 @@ curl.exe --cacert infra/public/ca.crt -i "$BASE/admin/audit" -H "Authorization: 
 
 ---
 
+## Đợt 3: đã làm giúp thêm (07/12/2026)
+
+Phần này mới hơn mục "CÒN LẠI" bên dưới; việc nào trùng thì tính là đã làm.
+
+| Việc | File chính |
+|---|---|
+| Gateway dùng role DB chỉ đọc/ghi dữ liệu, không tạo hay xóa được bảng | `infra/scripts/Initialize-DbRole.ps1`, `compose.yaml` (`docker compose --profile migrate run --rm migrate`) |
+| Demo f (MITM), h (SQL injection), i (dump DB), đều có `--self-test` | `security-demo/` |
+| Ký release bằng khóa riêng, gỡ 2 quyền thừa | `plugins/withReleaseSigning.js`, `scripts/build-apk.ps1` |
+| Push FCM chạy thật trên điện thoại | `docs/plan/p4-device-report.md` |
+| Mời thêm bạn vào nhóm, chuyển chủ, giải tán | `src/screens/ChatInfo.js`, `Group.js` |
+
+**Câu hay để trả lời về pinning:** đã thử chứng chỉ do chính CA của nhóm ký nhưng dùng khóa khác. Client chỉ tin CA thì bị đọc request, còn app từ chối, vì pin kiểm đúng khóa công khai của server.
+
+**Còn lại:** tự chạy demo b, f, h, i; thử MITM riêng cho WebSocket trên app thật.
+
 ## 6. CÒN LẠI — Quân phải làm
 
 > **Các mục đã xong ở Đợt 2 (đã gạch khỏi danh sách còn lại):**

@@ -312,7 +312,7 @@ describe('Presence (F6)', () => {
       />
     );
 
-    await waitFor(() => expect(screen.getByText('Online')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Trực tuyến')).toBeTruthy());
 
     act(() => {
       emitServerEvent('presence.changed', {
@@ -322,7 +322,7 @@ describe('Presence (F6)', () => {
       });
     });
 
-    await waitFor(() => expect(screen.getByText('Offline')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Ngoại tuyến')).toBeTruthy());
   });
 
   it('displays Online/Offline in Friends list and reacts to presence.changed', async () => {
@@ -336,7 +336,7 @@ describe('Presence (F6)', () => {
     render(<Friends />);
 
     await waitFor(() => expect(screen.getByText('Ben Tran')).toBeTruthy());
-    expect(screen.getByText('Offline')).toBeTruthy();
+    expect(screen.getByText('Ngoại tuyến')).toBeTruthy();
 
     act(() => {
       emitServerEvent('presence.changed', {
@@ -346,6 +346,6 @@ describe('Presence (F6)', () => {
       });
     });
 
-    await waitFor(() => expect(screen.getByText('Online')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Trực tuyến')).toBeTruthy());
   });
 });

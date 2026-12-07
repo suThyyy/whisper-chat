@@ -5,6 +5,8 @@ export const colors = {
   pink: '#EC407A',
   teal: '#26A69A',
   grey: '#BDBDBD',
+  text: '#0F172A',
+  placeholder: '#5B6472',
 };
 
 export const spacing = {

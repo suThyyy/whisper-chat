@@ -17,11 +17,13 @@ export const AuthenticatedUserContext = createContext({});
 export const AuthenticatedUserProvider = ({ children, session: injectedSession }) => {
   const session = useMemo(() => injectedSession || getAuthSession(), [injectedSession]);
   const [snapshot, setSnapshot] = useState(() => session.getSnapshot());
+  const [avatarVersion, setAvatarVersion] = useState(0);
 
   useEffect(() => {
     const unsubscribe = session.subscribe((next) => {
       if (next.status === AUTH_STATUS.SIGNED_OUT) {
         presenceStore.clear();
+        setAvatarVersion((prev) => prev + 1);
       }
 
       setSnapshot(next);
@@ -51,9 +53,30 @@ export const AuthenticatedUserProvider = ({ children, session: injectedSession }
     (password) => session.reauthenticate(password),
     [session]
   );
+  const signDeviceApproval = useCallback(
+    (bundle) => session.signDeviceApproval(bundle),
+    [session]
+  );
+  const updateProfile = useCallback(
+    (fields) => session.updateProfile(fields),
+    [session]
+  );
+  const changePassword = useCallback(
+    (payload) => session.changePassword(payload),
+    [session]
+  );
+  const deleteAccount = useCallback(
+    (payload) => session.deleteAccount(payload),
+    [session]
+  );
+  const bumpAvatarVersion = useCallback(() => setAvatarVersion((prev) => prev + 1), []);
 
   const value = useMemo(
     () => ({
+      avatarVersion,
+      bumpAvatarVersion,
+      changePassword,
+      deleteAccount,
       deviceId: snapshot.deviceId ?? null,
       dismissPending,
       login,
@@ -62,10 +85,25 @@ export const AuthenticatedUserProvider = ({ children, session: injectedSession }
       reauthenticate,
       register,
       sessionId: snapshot.sessionId ?? null,
+      signDeviceApproval,
       status: snapshot.status,
+      updateProfile,
       user: snapshot.user,
     }),
-    [snapshot, login, register, logout, dismissPending, reauthenticate]
+    [
+      avatarVersion,
+      bumpAvatarVersion,
+      changePassword,
+      deleteAccount,
+      dismissPending,
+      login,
+      logout,
+      reauthenticate,
+      register,
+      signDeviceApproval,
+      snapshot,
+      updateProfile,
+    ]
   );
 
   return (

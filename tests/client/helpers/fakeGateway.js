@@ -5,8 +5,22 @@
  * It does NOT re-implement server authorization; it only returns contract-shaped data.
  */
 const { sec } = require('./fixtures');
+const { signDeviceBundle } = require('../../../src/platform/security/authSigning');
 
 const BASE_URL = 'https://gateway.test:8443/v1';
+
+const signRosterDevice = (device) => {
+  const signed = signDeviceBundle({
+    deviceId: device.deviceId,
+    keyVersion: device.keyVersion,
+    keys: device.keys,
+  });
+
+  return {
+    ...device.bundle,
+    bundleSignature: signed.bundleSignature,
+  };
+};
 
 const jsonResponse = (status, body) => ({
   headers: { get: () => null },
@@ -27,7 +41,8 @@ const createFakeGateway = ({ chatId, devices, chat }) => {
     nextSendError: null,
     reads: [],
     requests: [],
-    rosterDevices: devices.map((device) => ({ ...device.bundle, bundleSignature: 'c2ln' })),
+    tokens,
+    rosterDevices: devices.map(signRosterDevice),
   };
 
   const rosterBody = () => {
@@ -35,7 +50,9 @@ const createFakeGateway = ({ chatId, devices, chat }) => {
       chatId,
       devices: state.rosterDevices,
       membershipRevision: state.membershipRevision,
-      rosterHash: sec.computeRosterHash(state.rosterDevices.map(({ bundleSignature, ...rest }) => rest)),
+      rosterHash: sec.computeRosterHash(
+        state.rosterDevices.map(({ bundleSignature, displayName, ...rest }) => rest)
+      ),
       // contracts v1.2.0: the exact value for envelope header.rosterRevision
       rosterRevision: {
         deviceVersions: state.deviceVersions,

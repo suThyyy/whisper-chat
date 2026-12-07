@@ -13,6 +13,10 @@ export async function deviceSessionRoutes(scope: FastifyInstance, deps: DeviceSe
 
   scope.get('/devices', async (request) => deps.service.listDevices(authOf(request)));
 
+  scope.post<{ Params: { deviceId: string } }>('/devices/:deviceId/approve', async (request) =>
+    deps.service.approveDevice(authOf(request), request.params.deviceId, request.id, request.body)
+  );
+
   scope.get('/sessions', async (request) => deps.service.listSessions(authOf(request)));
 
   scope.delete<{ Params: { sessionId: string } }>('/sessions/:sessionId', async (request, reply) => {
@@ -32,6 +36,11 @@ export async function deviceSessionRoutes(scope: FastifyInstance, deps: DeviceSe
 
   scope.delete<{ Params: { deviceId: string } }>('/devices/:deviceId/push-token', async (request, reply) => {
     await deps.service.deletePushToken(authOf(request), request.params.deviceId, request.id);
+    return reply.status(204).send();
+  });
+
+  scope.post('/security-events', async (request, reply) => {
+    await deps.service.reportSecurityEvent(authOf(request), request.id, request.body);
     return reply.status(204).send();
   });
 }

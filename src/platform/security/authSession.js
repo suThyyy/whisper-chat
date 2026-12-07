@@ -4,9 +4,10 @@
  * sign-in the Lát 2 chat stack is attached with setL2SessionProvider and detached when the session ends.
  * Nothing in this file logs tokens, passwords or keys.
  */
+import * as Device from 'expo-device';
+
 import { generateDeviceKeys } from '../../security';
 import { createSecureStorage } from './secureStorage';
-import { signAuthProof, signDeviceBundle } from './authSigning';
 import { ApiError, createHttpClient } from '../../api/messagesApi';
 import { getSocketUrl, createAuthApi, getApiBaseUrl } from '../../api/authApi';
 import { randomUuid, setL2SessionProvider, clearL2SessionProvider } from '../../services/l2Session';
@@ -14,6 +15,19 @@ import {
   registerDevicePushToken,
   unregisterDevicePushToken,
 } from '../../services/notificationService';
+import {
+  signAuthProof,
+  signDeviceBundle,
+  signDeviceApproval,
+  deviceComparisonCode,
+  verifyDeviceBundleSignature,
+} from './authSigning';
+
+const localDeviceName = () => {
+  const name = Device.modelName;
+
+  return typeof name === 'string' && name.trim() ? name.trim().slice(0, 60) : undefined;
+};
 
 export const AUTH_STATUS = {
   AUTHENTICATED: 'authenticated',
@@ -433,15 +447,15 @@ export const createAuthSession = ({
   };
 
   const login = async ({ email, password }) => {
-    dismissPending();
-
     const normalized = normalizeEmail(email);
     const candidate = await resolveLoginDevice(normalized);
+    const previousPending = snapshot.status === AUTH_STATUS.PENDING ? snapshot.pending : null;
+    let deviceBundle;
     let result;
 
     try {
       const challenge = await api.createChallenge('login');
-      const deviceBundle = signDeviceBundle(candidate);
+      deviceBundle = signDeviceBundle({ ...candidate, displayName: localDeviceName() });
       const proof = signAuthProof({
         challenge,
         deviceId: candidate.deviceId,
@@ -454,6 +468,9 @@ export const createAuthSession = ({
       if (candidate.isNew && !isAmbiguous(error)) {
         await storage.deleteDeviceSecrets(candidate).catch(() => {});
         await storage.deleteDeviceIndex(normalized).catch(() => {});
+        dismissPending();
+      } else if (!previousPending || previousPending.deviceId !== candidate.deviceId) {
+        dismissPending();
       }
 
       throw error;
@@ -464,9 +481,15 @@ export const createAuthSession = ({
         throw invalidResponse();
       }
 
-      setSnapshot({ pending: result.pending, status: AUTH_STATUS.PENDING, user: null });
+      // Comparison code MUST be computed from local keys, never from server-returned data.
+      const pending = {
+        ...result.pending,
+        comparisonCode: deviceComparisonCode(deviceBundle),
+      };
 
-      return { pending: result.pending, status: AUTH_STATUS.PENDING };
+      setSnapshot({ pending, status: AUTH_STATUS.PENDING, user: null });
+
+      return { pending, status: AUTH_STATUS.PENDING };
     }
 
     return completeSignIn({ candidate, email: normalized, tokens: result.tokens });
@@ -495,7 +518,7 @@ export const createAuthSession = ({
 
     try {
       const challenge = await api.createChallenge('enroll');
-      const deviceBundle = signDeviceBundle(candidate);
+      const deviceBundle = signDeviceBundle({ ...candidate, displayName: localDeviceName() });
       const proof = signAuthProof({
         challenge,
         deviceId: candidate.deviceId,
@@ -657,6 +680,137 @@ export const createAuthSession = ({
     return true;
   };
 
+  const signPendingApproval = (bundle) => {
+    const bound = device;
+
+    if (!bound) {
+      throw unauthenticated();
+    }
+
+    if (!verifyDeviceBundleSignature(bundle)) {
+      throw new ApiError({
+        code: 'INVALID_DEVICE_BUNDLE',
+        message: 'Device bundle signature verification failed',
+      });
+    }
+
+    return {
+      approvalSignature: signDeviceApproval({
+        approvingDeviceId: bound.deviceId,
+        bundle,
+        keys: bound.keys,
+        userId: bound.userId,
+      }),
+      approvingDeviceId: bound.deviceId,
+    };
+  };
+
+  const updateProfile = async ({ displayName, about } = {}) => {
+    const bound = device;
+
+    if (!bound) {
+      throw unauthenticated();
+    }
+
+    const body = {};
+
+    if (displayName !== undefined) {
+      body.displayName = displayName;
+    }
+
+    if (about !== undefined) {
+      body.about = about;
+    }
+
+    const response = await authorizedRequest({
+      body,
+      method: 'PATCH',
+      path: '/me',
+    });
+    const updated = response.data;
+
+    if (device !== bound) {
+      throw unauthenticated();
+    }
+
+    if (updated && typeof updated.displayName === 'string' && updated.displayName) {
+      bound.displayName = updated.displayName;
+      await storage.saveCurrent({
+        deviceId: bound.deviceId,
+        displayName: bound.displayName,
+        email: bound.email,
+        keyVersion: bound.keyVersion,
+        userId: bound.userId,
+      });
+      setSnapshot({
+        ...snapshot,
+        user: buildUser(bound),
+      });
+    }
+
+    return updated;
+  };
+
+  const changePassword = async ({ currentPassword, newPassword } = {}) => {
+    const bound = device;
+
+    if (!bound) {
+      throw unauthenticated();
+    }
+
+    const { reauthToken } = await reauthenticate(currentPassword);
+
+    await authorizedRequest({
+      body: { currentPassword, newPassword, reauthToken },
+      method: 'POST',
+      path: '/me/password',
+    });
+  };
+
+  const deleteAccount = async ({ password, confirmation } = {}) => {
+    const bound = device;
+
+    if (!bound) {
+      throw unauthenticated();
+    }
+
+    const { reauthToken } = await reauthenticate(password);
+    const response = await authorizedRequest({
+      body: { confirmation, reauthToken },
+      method: 'POST',
+      path: '/me/delete',
+    });
+
+    if (device === bound) {
+      device = null;
+      access = null;
+
+      if (l2Active) {
+        l2Active = false;
+        l2.clear();
+      }
+
+      setSnapshot(signedOutSnapshot());
+
+      if (typeof storage.wipeAccountData === 'function') {
+        await storage.wipeAccountData({
+          deviceId: bound.deviceId,
+          email: bound.email,
+          keyVersion: bound.keyVersion,
+          userId: bound.userId,
+        });
+      } else {
+        await Promise.allSettled([
+          storage.deleteRefreshToken(bound),
+          storage.deleteDeviceSecrets(bound),
+          storage.clearCurrent(),
+        ]);
+      }
+    }
+
+    return response.data;
+  };
+
   const logout = async () => {
     const bound = device;
 
@@ -673,6 +827,8 @@ export const createAuthSession = ({
 
   return {
     authorizedRequest,
+    changePassword,
+    deleteAccount,
     dismissPending,
     getAccessToken,
     getSnapshot: () => snapshot,
@@ -682,10 +838,12 @@ export const createAuthSession = ({
     reauthenticate,
     register,
     restore,
+    signDeviceApproval: signPendingApproval,
     subscribe: (listener) => {
       listeners.add(listener);
 
       return () => listeners.delete(listener);
     },
+    updateProfile,
   };
 };

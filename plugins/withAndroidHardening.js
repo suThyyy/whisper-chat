@@ -1,5 +1,6 @@
 const {
   withAndroidManifest,
+  withAppBuildGradle,
   withDangerousMod,
   withGradleProperties,
   createRunOncePlugin,
@@ -9,6 +10,10 @@ const fs = require('fs');
 const path = require('path');
 
 const PLUGIN_NAME = 'withAndroidHardening';
+
+function isQaCaptureEnabled(env = process.env) {
+  return Boolean(env && env.EXPO_PUBLIC_QA_CAPTURE === '1');
+}
 
 const DATA_EXTRACTION_RULES_XML = `<?xml version="1.0" encoding="utf-8"?>
 <!-- Android 12+ (API 31+): Loại trừ toàn bộ dữ liệu ứng dụng khỏi cloud backup và device transfer -->
@@ -117,6 +122,10 @@ const withHardenedManifest = (config) =>
     // Explicitly disallow cleartext HTTP at manifest level in addition to networkSecurityConfig
     mainApp.$['android:usesCleartextTraffic'] = 'false';
 
+    if (!isQaCaptureEnabled()) {
+      delete mainApp.$['android:debuggable'];
+    }
+
     mainApp.$['tools:replace'] = mergeToolsReplace(mainApp.$['tools:replace'], [
       'android:allowBackup',
     ]);
@@ -160,11 +169,39 @@ const withReleaseMinify = (config) =>
     return modConfig;
   });
 
+const applyQaDebuggableGradle = (contents, env = process.env) => {
+  if (!isQaCaptureEnabled(env)) {
+    return contents.replace(/^\s*debuggable\s+true\s*\r?\n/gm, '');
+  }
+  if (/buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?debuggable\s+true/.test(contents)) {
+    return contents;
+  }
+  return contents.replace(
+    /(buildTypes\s*\{[\s\S]*?release\s*\{\s*\n)/,
+    '$1            debuggable true\n'
+  );
+};
+
+const withQaDebuggableGradle = (config) =>
+  withAppBuildGradle(config, (modConfig) => {
+    if (isQaCaptureEnabled()) {
+      console.warn(
+        '[withAndroidHardening] WARNING: EXPO_PUBLIC_QA_CAPTURE=1 enabled; setting debuggable=true for QA build only.'
+      );
+    }
+    modConfig.modResults.contents = applyQaDebuggableGradle(modConfig.modResults.contents);
+    return modConfig;
+  });
+
 const withAndroidHardening = (config) => {
   config = withHardenedManifest(config);
   config = withBackupExclusionXml(config);
   config = withReleaseMinify(config);
+  config = withQaDebuggableGradle(config);
   return config;
 };
 
-module.exports = createRunOncePlugin(withAndroidHardening, PLUGIN_NAME, '1.0.0');
+const plugin = createRunOncePlugin(withAndroidHardening, PLUGIN_NAME, '1.0.0');
+plugin.isQaCaptureEnabled = isQaCaptureEnabled;
+plugin.applyQaDebuggableGradle = applyQaDebuggableGradle;
+module.exports = plugin;

@@ -4,7 +4,6 @@ import React, { useState, useEffect, useContext, useCallback } from 'react';
 import {
   Text,
   View,
-  TextInput,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
@@ -12,6 +11,7 @@ import {
 } from 'react-native';
 
 import { adminApi } from '../api/adminApi';
+import AppTextInput from '../components/AppTextInput';
 import { colors, layout, spacing } from '../config/constants';
 import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
 
@@ -202,7 +202,7 @@ const Admin = ({ api = adminApi, reauthenticate: injectedReauth }) => {
 
         <Text style={styles.sectionTitle}>Khóa tài khoản người dùng</Text>
         <View style={styles.card}>
-          <TextInput
+          <AppTextInput
             autoCapitalize="none"
             autoCorrect={false}
             onChangeText={setTargetUserId}
@@ -210,7 +210,7 @@ const Admin = ({ api = adminApi, reauthenticate: injectedReauth }) => {
             style={styles.input}
             value={targetUserId}
           />
-          <TextInput
+          <AppTextInput
             onChangeText={setReason}
             placeholder="Nhập lý do khóa (tối thiểu 3 ký tự)"
             style={styles.input}
@@ -232,7 +232,7 @@ const Admin = ({ api = adminApi, reauthenticate: injectedReauth }) => {
               <Text style={styles.reauthHint}>
                 Nhập lại mật khẩu tài khoản quản trị để xác nhận khóa người dùng.
               </Text>
-              <TextInput
+              <AppTextInput
                 autoCapitalize="none"
                 autoCorrect={false}
                 onChangeText={setReauthPassword}

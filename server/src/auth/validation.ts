@@ -59,6 +59,39 @@ export interface ValidatedPushTokenRequest {
   token: string;
 }
 
+export interface ValidatedProfilePatch {
+  displayName?: string;
+  about?: string;
+}
+
+export interface ValidatedPasswordChangeRequest {
+  currentPassword: string;
+  newPassword: string;
+  reauthToken: string;
+}
+
+export interface ValidatedDeleteAccountRequest {
+  reauthToken: string;
+}
+
+export interface ValidatedDeviceEnrollRequest {
+  enrollmentToken: string;
+  deviceBundle: ValidatedDeviceBundle;
+  proof: ValidatedDeviceProof;
+}
+
+export interface ValidatedDeviceApprovalRequest {
+  approvalSignature: string;
+  approvingDeviceId: string;
+  reauthToken: string;
+}
+
+export type SecurityEventKind = 'rooted' | 'emulator';
+
+export interface ValidatedSecurityEventRequest {
+  kind: SecurityEventKind;
+}
+
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }
@@ -225,4 +258,108 @@ export function validatePushTokenRequest(body: unknown): ValidatedPushTokenReque
     throw authBadRequest('BAD_REQUEST', 'Invalid push token');
   }
   return { provider: obj.provider, token: obj.token };
+}
+
+function expectReauthToken(value: unknown): string {
+  if (typeof value !== 'string' || value.length < 20 || value.length > 2048 || CONTROL_CHAR_RE.test(value)) {
+    throw authBadRequest('BAD_REQUEST', 'Invalid reauthToken');
+  }
+  return value;
+}
+
+export function validateProfilePatch(body: unknown): ValidatedProfilePatch {
+  const obj = expectObject(body, 'body');
+  assertExactKeys(obj, [], ['displayName', 'about']);
+  if (Object.keys(obj).length === 0) {
+    throw authBadRequest('BAD_REQUEST', 'At least one profile field is required');
+  }
+  const out: ValidatedProfilePatch = {};
+  if (obj.displayName !== undefined) {
+    out.displayName = expectDisplayName(obj.displayName, 'displayName');
+  }
+  if (obj.about !== undefined) {
+    if (typeof obj.about !== 'string' || CONTROL_CHAR_RE.test(obj.about)) {
+      throw authBadRequest('BAD_REQUEST', 'about must be a valid string');
+    }
+    const trimmed = obj.about.trim();
+    if (trimmed.length > 500) {
+      throw authBadRequest('BAD_REQUEST', 'about must be <= 500 characters');
+    }
+    out.about = trimmed;
+  }
+  return out;
+}
+
+export function validatePasswordChangeRequest(body: unknown): ValidatedPasswordChangeRequest {
+  const obj = expectObject(body, 'body');
+  assertExactKeys(obj, ['currentPassword', 'newPassword', 'reauthToken']);
+  if (typeof obj.currentPassword !== 'string') {
+    throw authBadRequest('BAD_REQUEST', 'Invalid currentPassword');
+  }
+  const curLen = passwordLength(obj.currentPassword);
+  if (curLen < 1 || curLen > PASSWORD_MAX_CHARS) {
+    throw authBadRequest('BAD_REQUEST', 'Invalid currentPassword');
+  }
+  if (typeof obj.newPassword !== 'string') {
+    throw authBadRequest('INVALID_PASSWORD', 'Invalid newPassword');
+  }
+  const newLen = passwordLength(obj.newPassword);
+  if (newLen < PASSWORD_MIN_CHARS || newLen > PASSWORD_MAX_CHARS) {
+    throw authBadRequest('INVALID_PASSWORD', `Password must be ${PASSWORD_MIN_CHARS}..${PASSWORD_MAX_CHARS} characters`);
+  }
+  return {
+    currentPassword: obj.currentPassword,
+    newPassword: obj.newPassword,
+    reauthToken: expectReauthToken(obj.reauthToken)
+  };
+}
+
+export function validateDeleteAccountRequest(body: unknown): ValidatedDeleteAccountRequest {
+  const obj = expectObject(body, 'body');
+  assertExactKeys(obj, ['reauthToken', 'confirmation']);
+  if (obj.confirmation !== 'DELETE_MY_ACCOUNT') {
+    throw authBadRequest('BAD_REQUEST', 'Invalid confirmation');
+  }
+  return { reauthToken: expectReauthToken(obj.reauthToken) };
+}
+
+export function validateDeviceEnrollRequest(body: unknown): ValidatedDeviceEnrollRequest {
+  const obj = expectObject(body, 'body');
+  assertExactKeys(obj, ['enrollmentToken', 'deviceBundle', 'proof']);
+  if (
+    typeof obj.enrollmentToken !== 'string' ||
+    obj.enrollmentToken.length < 20 ||
+    obj.enrollmentToken.length > 2048 ||
+    CONTROL_CHAR_RE.test(obj.enrollmentToken)
+  ) {
+    throw authBadRequest('BAD_REQUEST', 'Invalid enrollmentToken');
+  }
+  return {
+    enrollmentToken: obj.enrollmentToken,
+    deviceBundle: validateDeviceBundle(obj.deviceBundle),
+    proof: validateDeviceProof(obj.proof)
+  };
+}
+
+export function validateDeviceApprovalRequest(body: unknown): ValidatedDeviceApprovalRequest {
+  const obj = expectObject(body, 'body');
+  assertExactKeys(obj, ['approvalSignature', 'approvingDeviceId', 'reauthToken']);
+  const approvalSignature = expectB64Bytes(obj.approvalSignature, SIGNATURE_BYTES, 'approvalSignature');
+  if (!isUuid(obj.approvingDeviceId)) {
+    throw authBadRequest('BAD_REQUEST', 'approvingDeviceId must be a UUID');
+  }
+  return {
+    approvalSignature,
+    approvingDeviceId: obj.approvingDeviceId,
+    reauthToken: expectReauthToken(obj.reauthToken)
+  };
+}
+
+export function validateSecurityEventRequest(body: unknown): ValidatedSecurityEventRequest {
+  const obj = expectObject(body, 'body');
+  assertExactKeys(obj, ['kind']);
+  if (obj.kind !== 'rooted' && obj.kind !== 'emulator') {
+    throw authBadRequest('BAD_REQUEST', 'kind must be rooted or emulator');
+  }
+  return { kind: obj.kind };
 }

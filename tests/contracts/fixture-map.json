@@ -20,6 +20,13 @@
     "group-members.valid.json": { "schema": "openapi#/components/schemas/GroupMembers", "schemaValid": true },
     "group-members.invalid-role.json": { "schema": "openapi#/components/schemas/GroupMembers", "schemaValid": false, "why": "v1.3.0: role is a closed enum owner|admin|member" },
     "me-profile.valid.json": { "schema": "openapi#/components/schemas/MeProfile", "schemaValid": true },
-    "me-profile.invalid-missing-role.json": { "schema": "openapi#/components/schemas/MeProfile", "schemaValid": false, "why": "v1.4.0: globalRole is required on MeProfile (enum user|admin)" }
+    "me-profile.invalid-missing-role.json": { "schema": "openapi#/components/schemas/MeProfile", "schemaValid": false, "why": "v1.4.0: globalRole is required on MeProfile (enum user|admin)" },
+    "device-list-bundle.valid.json": { "schema": "openapi#/components/schemas/Device", "schemaValid": true },
+    "device-approval.valid.json": { "schema": "openapi#/components/schemas/DeviceApprovalRequest", "schemaValid": true },
+    "me-patch.valid.json": { "schema": "openapi#/components/schemas/ProfilePatch", "schemaValid": true },
+    "me-patch.invalid-role.json": { "schema": "openapi#/components/schemas/ProfilePatch", "schemaValid": false, "why": "PATCH /me must reject unknown fields including globalRole" },
+    "security-event.valid.json": { "schema": "openapi#/components/schemas/SecurityEventRequest", "schemaValid": true },
+    "security-event.invalid-kind.json": { "schema": "openapi#/components/schemas/SecurityEventRequest", "schemaValid": false, "why": "v1.5.0: kind must be rooted or emulator" },
+    "security-event.invalid-extra-field.json": { "schema": "openapi#/components/schemas/SecurityEventRequest", "schemaValid": false, "why": "v1.5.0: SecurityEventRequest is closed (additionalProperties: false)" }
   }
 }

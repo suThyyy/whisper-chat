@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useState, useEffect } from 'react';
-import { useNavigation } from '@react-navigation/native';
+import { useRoute, useNavigation } from '@react-navigation/native';
 import {
   Text,
   View,
@@ -8,7 +8,6 @@ import {
   Modal,
   FlatList,
   Pressable,
-  TextInput,
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
@@ -16,6 +15,8 @@ import {
 
 import { groupsApi } from '../api/groupsApi';
 import ContactRow from '../components/ContactRow';
+import AppTextInput from '../components/AppTextInput';
+import { getL2ChatRuntime } from '../realtime/l2ChatRuntime';
 import { colors, layout, spacing } from '../config/constants';
 import { friendsApi, ACTION_FAILED_MESSAGE } from '../api/friendsApi';
 
@@ -23,6 +24,8 @@ const MAX_GROUP_MEMBERS = 10;
 
 const Group = () => {
   const navigation = useNavigation();
+  const route = useRoute();
+  const inviteChatId = route?.params?.inviteChatId;
   const [friends, setFriends] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
   const [modalVisible, setModalVisible] = useState(false);
@@ -78,6 +81,25 @@ const Group = () => {
     setSelectedIds([...selectedIds, friend.id]);
   };
 
+  const handleInvite = async () => {
+    setIsCreatingGroup(true);
+
+    const invites = await Promise.allSettled(
+      selectedIds.map((userId) => groupsApi.createGroupInvite({ chatId: inviteChatId, userId }))
+    );
+
+    setIsCreatingGroup(false);
+    setSelectedIds([]);
+
+    if (invites.some((result) => result.status === 'rejected')) {
+      Alert.alert('Chưa gửi hết lời mời', 'Có người đã ở trong nhóm hoặc không thể mời lúc này.');
+      return;
+    }
+
+    Alert.alert('Đã gửi lời mời', 'Bạn bè sẽ vào nhóm sau khi chấp nhận.');
+    navigation.goBack();
+  };
+
   const handleCreateGroup = async () => {
     const name = groupName.trim();
 
@@ -91,6 +113,12 @@ const Group = () => {
     try {
       const created = await groupsApi.createGroup({ name });
       const chat = created.data;
+
+      // Pin the roster while we are its only member, so everyone who joins later must be confirmed.
+      await getL2ChatRuntime()
+        .getSafetyInfo(chat.id)
+        .catch(() => {});
+
       const invites = await Promise.allSettled(
         selectedIds.map((userId) => groupsApi.createGroupInvite({ chatId: chat.id, userId }))
       );
@@ -153,15 +181,22 @@ const Group = () => {
     <Pressable style={styles.container} onPress={() => setSelectedIds([])}>
       <View style={styles.pageContent}>
         {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
+        {friends.length > 0 ? (
+          <Text style={styles.hint}>
+            {inviteChatId
+              ? 'Chọn bạn bè rồi bấm nút mũi tên để mời vào nhóm.'
+              : 'Chọn bạn bè để mời, rồi bấm nút mũi tên để đặt tên nhóm.'}
+          </Text>
+        ) : null}
         <View style={styles.listCard}>{renderBody()}</View>
       </View>
 
       {selectedIds.length > 0 && (
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel="Tạo nhóm"
+          accessibilityLabel={inviteChatId ? 'Mời vào nhóm' : 'Tạo nhóm'}
           style={styles.fab}
-          onPress={() => setModalVisible(true)}
+          onPress={inviteChatId ? handleInvite : () => setModalVisible(true)}
           disabled={isCreatingGroup}
         >
           <View style={styles.fabContainer}>
@@ -179,7 +214,7 @@ const Group = () => {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalView}>
             <Text style={styles.modalText}>Nhập tên nhóm</Text>
-            <TextInput
+            <AppTextInput
               style={styles.input}
               onChangeText={setGroupName}
               value={groupName}
@@ -238,7 +273,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
   },
   fab: {
-    bottom: layout.fabOffset,
+    bottom: layout.fabOffset + spacing.md,
     position: 'absolute',
     right: layout.fabOffset,
   },
@@ -249,6 +284,11 @@ const styles = StyleSheet.create({
     height: 56,
     justifyContent: 'center',
     width: 56,
+  },
+  hint: {
+    color: '#475569',
+    fontSize: 14,
+    marginBottom: spacing.sm,
   },
   input: {
     borderColor: '#cfcfcf',

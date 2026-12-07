@@ -3,6 +3,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import EmojiModal from 'react-native-emoji-modal';
 import * as DocumentPicker from 'expo-document-picker';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Send, GiftedChat, InputToolbar } from 'react-native-gifted-chat';
 import React, { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import {
@@ -12,7 +13,6 @@ import {
   Linking,
   Keyboard,
   FlatList,
-  TextInput,
   StyleSheet,
   BackHandler,
   TouchableOpacity,
@@ -20,6 +20,9 @@ import {
 } from 'react-native';
 
 import { colors } from '../config/constants';
+import { groupsApi } from '../api/groupsApi';
+import { friendsApi } from '../api/friendsApi';
+import AppTextInput from '../components/AppTextInput';
 import ChatMessageMenu from '../components/ChatMessageMenu';
 import { copyMessageText } from '../components/ChatClipboard';
 import ChatMessageBubble from '../components/ChatMessageBubble';
@@ -42,13 +45,29 @@ import {
  */
 
 const SEND_ERROR_TEXT = {
+  DIRECT_ROSTER_INVALID:
+    'Danh sách thành viên hoặc loại cuộc trò chuyện 1-1 không hợp lệ. Tin chưa được gửi.',
   FILE_UPLOAD_FAILED: 'Không tải được tệp lên máy chủ.',
+  INVALID_BUNDLE_SIGNATURE:
+    'Chữ ký thiết bị trong cuộc trò chuyện không hợp lệ. Tin chưa được gửi.',
+  KEY_CHANGE_UNACKNOWLEDGED:
+    'Có thiết bị mới hoặc khóa thay đổi chưa được xác nhận. Hãy kiểm tra mã an toàn và xác nhận để tiếp tục gửi.',
+  KEYDIR_INTEGRITY_FAILED:
+    'Dữ liệu khóa tin cậy trên máy bị hỏng hoặc bị sửa đổi. Tin chưa được gửi.',
+  KEYDIR_KEY_UNAVAILABLE: 'Không đọc được khóa bảo mật từ thiết bị. Vui lòng thử lại.',
   L2_SESSION_UNAVAILABLE: 'Phiên bảo mật chưa sẵn sàng. Hãy đăng nhập lại.',
+  MEMBER_CHANGE_UNACKNOWLEDGED:
+    'Có thành viên mới trong nhóm chưa được xác nhận. Hãy kiểm tra tên thành viên và xác nhận để tiếp tục gửi.',
   NETWORK_ERROR: 'Không kết nối được máy chủ. Tin chưa được gửi.',
+  NO_ACTIVE_DEVICES: 'Chưa có thiết bị hoạt động nào để mã hóa tin nhắn.',
+  PENDING_ROSTER_MISMATCH:
+    'Danh sách khóa hoặc thành viên vừa thay đổi. Vui lòng xem lại thông báo mới trước khi xác nhận.',
   RECALL_NOT_ALLOWED: 'Chỉ thu hồi được tin của bạn đã gửi thành công.',
   RECALL_WINDOW_EXPIRED: 'Chỉ thu hồi được trong 10 phút sau khi gửi.',
   ROSTER_INVALID: 'Danh sách thiết bị của cuộc trò chuyện không hợp lệ. Tin chưa được gửi.',
   ROSTER_REVISION_UNAVAILABLE: 'Máy chủ chưa cung cấp phiên bản danh sách thiết bị. Tin chưa được gửi.',
+  SAFETY_ROSTER_MISMATCH:
+    'Danh sách thiết bị vừa thay đổi khi xác minh. Vui lòng kiểm tra lại mã an toàn mới.',
   TRUST_CONFLICT: 'Khóa của một thiết bị đã thay đổi bất thường. Tin chưa được gửi.',
 };
 
@@ -113,6 +132,7 @@ const RenderInputToolbar = (props, { onEmoji, onAttach, onTimer, timerLabel }) =
           />
         </View>
       )}
+      renderSend={() => null}
       containerStyle={styles.inputToolbar}
     />
     <Send
@@ -141,10 +161,86 @@ function Chat({ route }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [safety, setSafety] = useState({ error: null, info: null, loading: false, visible: false });
+  const [memberNames, setMemberNames] = useState({});
   const [busy, setBusy] = useState(false);
   const handleRef = useRef(null);
 
   useEffect(() => subscribeL2Session(({ ready }) => setSessionReady(ready)), []);
+
+  useEffect(() => {
+    if (!sessionReady) {
+      return undefined;
+    }
+
+    let active = true;
+
+    const loadNames = async () => {
+      const nextNames = myUserId ? { [myUserId]: 'Bạn' } : {};
+
+      try {
+        const res = await groupsApi.listGroupMembers({ chatId });
+        const members = (res && res.data && res.data.members) || (res && res.members) || [];
+
+        members.forEach((member) => {
+          if (member && member.userId) {
+            nextNames[member.userId] =
+              member.displayName || member.email || nextNames[member.userId] || member.userId;
+          }
+        });
+      } catch (err) {
+        try {
+          const res = await friendsApi.listFriends();
+          const friends = (res && res.data && res.data.items) || (res && res.friends) || [];
+
+          friends.forEach((friend) => {
+            const friendId = friend && (friend.id || friend.userId);
+
+            if (friendId && friend.displayName) {
+              nextNames[friendId] = friend.displayName;
+            }
+          });
+        } catch (friendErr) {
+          // Ignore best-effort name resolution errors.
+        }
+      }
+
+      if (active) {
+        setMemberNames(nextNames);
+      }
+    };
+
+    loadNames();
+
+    return () => {
+      active = false;
+    };
+  }, [chatId, myUserId, sessionReady]);
+
+  const resolvedMemberNames = useMemo(() => {
+    const map = { ...memberNames };
+
+    if (myUserId) {
+      map[myUserId] = 'Bạn';
+    }
+
+    if (route.params && route.params.chatName) {
+      const devices = [
+        ...((safety.info && safety.info.devices) || []),
+        ...((view.keyAlert && view.keyAlert.pendingDevices) || []),
+      ];
+
+      devices.forEach((device) => {
+        if (device && device.userId && !device.mine && !map[device.userId]) {
+          map[device.userId] = route.params.chatName;
+        }
+      });
+    }
+
+    return map;
+  }, [memberNames, myUserId, route.params, safety.info, view.keyAlert]);
+
+  const chatTypeParam = route.params && route.params.chatType;
+  const peerUserIdParam = route.params && route.params.peerUserId;
 
   useEffect(() => {
     if (!sessionReady) {
@@ -161,11 +257,18 @@ function Chat({ route }) {
       .then((id) => active && setMyUserId(id))
       .catch(() => {});
 
-    const handle = runtime.openChat(chatId, (next) => {
-      if (active) {
-        setView(next);
+    const handle = runtime.openChat(
+      chatId,
+      (next) => {
+        if (active) {
+          setView(next);
+        }
+      },
+      {
+        chatType: chatTypeParam,
+        expectedPeerUserId: peerUserIdParam,
       }
-    });
+    );
     handleRef.current = handle;
     handle.ready
       .catch(() => {})
@@ -180,11 +283,19 @@ function Chat({ route }) {
       handle.close();
       handleRef.current = null;
     };
-  }, [chatId, sessionReady]);
+  }, [chatId, chatTypeParam, peerUserIdParam, sessionReady]);
 
   const messages = useMemo(
-    () => view.items.map((item) => toGiftedMessage(item, { myUserId })),
-    [myUserId, view.items]
+    () =>
+      view.items.map((item) => {
+        const message = toGiftedMessage(item, { myUserId });
+
+        // GiftedChat re-renders a bubble only when its message object changes.
+        return message.attachment
+          ? { ...message, attachmentState: attachmentStates[item.messageId] }
+          : message;
+      }),
+    [attachmentStates, myUserId, view.items]
   );
 
   // Forget decrypted-file UI state for messages that left the timeline (recall/expiry/clear).
@@ -505,6 +616,109 @@ function Chat({ route }) {
     }
   }, []);
 
+  const verifySafety = useCallback(
+    async (displayedInfo) => {
+      const handle = handleRef.current;
+
+      if (!handle || typeof handle.markSafetyVerified !== 'function') {
+        return;
+      }
+
+      try {
+        const updated = await handle.markSafetyVerified(displayedInfo || safety.info);
+        setSafety((previous) => ({ ...previous, error: null, info: updated }));
+      } catch (error) {
+        if (
+          error &&
+          error.code === 'SAFETY_ROSTER_MISMATCH' &&
+          typeof handle.getSafetyInfo === 'function'
+        ) {
+          handle
+            .getSafetyInfo()
+            .then((latest) => {
+              setSafety((previous) => ({ ...previous, info: latest }));
+            })
+            .catch(() => {});
+        }
+
+        throw error;
+      }
+    },
+    [safety.info]
+  );
+
+  const acceptPendingKeys = useCallback(
+    async (displayedAlert) => {
+      const handle = handleRef.current;
+
+      if (!handle || typeof handle.acceptPendingKeys !== 'function') {
+        return;
+      }
+
+      try {
+        await handle.acceptPendingKeys(displayedAlert || view.keyAlert);
+
+        if (safety.visible && typeof handle.getSafetyInfo === 'function') {
+          const updated = await handle.getSafetyInfo();
+          setSafety((previous) => ({ ...previous, error: null, info: updated }));
+        }
+      } catch (error) {
+        if (
+          error &&
+          error.code === 'PENDING_ROSTER_MISMATCH' &&
+          safety.visible &&
+          typeof handle.getSafetyInfo === 'function'
+        ) {
+          handle
+            .getSafetyInfo()
+            .then((latest) => {
+              setSafety((previous) => ({ ...previous, info: latest }));
+            })
+            .catch(() => {});
+        }
+
+        Alert.alert('Lỗi', sendErrorText(error));
+      }
+    },
+    [safety.visible, view.keyAlert]
+  );
+
+  const confirmResetCorrupted = useCallback(() => {
+    Alert.alert(
+      'Đặt lại khóa tin cậy?',
+      'Dữ liệu khóa tin cậy trên máy đang bị hỏng. Nếu đặt lại, toàn bộ khóa đã ghim và trạng thái đã xác minh sẽ bị xóa và mọi người sẽ được coi là chưa xác minh. Chỉ tiếp tục nếu bạn chủ động muốn đặt lại.',
+      [
+        { style: 'cancel', text: 'Hủy' },
+        {
+          onPress: async () => {
+            const handle = handleRef.current;
+
+            if (handle && typeof handle.resetCorruptedKeyDirectory === 'function') {
+              await handle.resetCorruptedKeyDirectory().catch(() => {});
+
+              if (safety.visible && typeof handle.getSafetyInfo === 'function') {
+                handle
+                  .getSafetyInfo()
+                  .then((latest) => setSafety((prev) => ({ ...prev, error: null, info: latest })))
+                  .catch(() => {});
+              }
+            }
+          },
+          style: 'destructive',
+          text: 'Xác nhận đặt lại',
+        },
+      ]
+    );
+  }, [safety.visible]);
+
+  const retryKeyLoad = useCallback(() => {
+    const handle = handleRef.current;
+
+    if (handle && typeof handle.retryKeyDirectory === 'function') {
+      handle.retryKeyDirectory().catch(() => {});
+    }
+  }, []);
+
   const handleEmojiPanel = useCallback(() => {
     setModal((previous) => {
       Keyboard.dismiss();
@@ -583,7 +797,7 @@ function Chat({ route }) {
   }
 
   return (
-    <>
+    <SafeAreaView edges={['bottom']} style={styles.screen}>
       <View style={styles.topBar}>
         <IconButton
           icon={searchOpen ? 'close-outline' : 'search-outline'}
@@ -604,12 +818,16 @@ function Chat({ route }) {
       </View>
       <SafetyNumberBanner
         alert={view.keyAlert}
+        memberNames={resolvedMemberNames}
+        onAcceptPending={acceptPendingKeys}
         onDismiss={() => handleRef.current && handleRef.current.acknowledgeKeyAlert()}
         onPress={openSafety}
+        onResetCorrupted={confirmResetCorrupted}
+        onRetryKeyLoad={retryKeyLoad}
       />
       {searchOpen ? (
         <View style={styles.searchPanel}>
-          <TextInput
+          <AppTextInput
             accessibilityLabel="Từ khóa tìm kiếm"
             autoFocus
             onChangeText={setSearchQuery}
@@ -671,6 +889,11 @@ function Chat({ route }) {
         infiniteScroll
         onLongPress={handleMessageLongPress}
         messagesContainerStyle={styles.messagesContainer}
+        placeholder="Nhập tin nhắn..."
+        placeholderTextColor={colors.placeholder}
+        dateFormat="DD/MM/YYYY"
+        timeFormat="HH:mm"
+        textInputProps={{ placeholderTextColor: colors.placeholder }}
         textInputStyle={styles.textInput}
         minInputToolbarHeight={56}
         scrollToBottom
@@ -688,7 +911,12 @@ function Chat({ route }) {
         error={safety.error}
         info={safety.info}
         loading={safety.loading}
+        memberNames={resolvedMemberNames}
+        onAcceptPending={acceptPendingKeys}
         onClose={() => setSafety({ error: null, info: null, loading: false, visible: false })}
+        onResetCorrupted={confirmResetCorrupted}
+        onRetryKeyLoad={retryKeyLoad}
+        onVerify={verifySafety}
         visible={safety.visible}
       />
 
@@ -704,7 +932,7 @@ function Chat({ route }) {
           onEmojiSelected={(emoji) => sendText(emoji)}
         />
       )}
-    </>
+    </SafeAreaView>
   );
 }
 
@@ -723,7 +951,8 @@ const styles = StyleSheet.create({
   emojiBackgroundModal: {},
   emojiContainerModal: {
     height: 348,
-    width: 396,
+    maxWidth: 396,
+    width: '94%',
   },
   emojiModal: {},
   iconBadge: {
@@ -770,6 +999,10 @@ const styles = StyleSheet.create({
     marginTop: 12,
     textAlign: 'center',
   },
+  screen: {
+    backgroundColor: '#fff',
+    flex: 1,
+  },
   scrollToBottomStyle: {
     backgroundColor: colors.primary,
   },
@@ -811,7 +1044,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   searchTime: {
-    color: '#94A3B8',
+    color: '#475569',
     fontSize: 11,
     marginTop: 2,
   },
@@ -831,6 +1064,7 @@ const styles = StyleSheet.create({
   textInput: {
     backgroundColor: '#fff',
     borderRadius: 20,
+    color: colors.text,
   },
   toolbarRow: {
     alignItems: 'center',
@@ -852,7 +1086,9 @@ Chat.propTypes = {
   route: PropTypes.shape({
     params: PropTypes.shape({
       chatName: PropTypes.string,
+      chatType: PropTypes.string,
       id: PropTypes.string.isRequired,
+      peerUserId: PropTypes.string,
     }).isRequired,
   }).isRequired,
 };

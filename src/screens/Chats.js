@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
+import React, { useRef, useState, useEffect, useContext, useCallback } from 'react';
 import {
   Text,
   View,
@@ -15,7 +15,9 @@ import ContactRow from '../components/ContactRow';
 import { chatDisplayName } from '../services/l2Chats';
 import { getL2ChatRuntime } from '../realtime/l2ChatRuntime';
 import { colors, layout, spacing } from '../config/constants';
+import { resolveDirectChatPeers } from '../services/chatNames';
 import { hasL2Session, subscribeL2Session } from '../services/l2Session';
+import { UnreadMessagesContext } from '../contexts/UnreadMessagesContext';
 
 /*
  * Chat list from GET /chats (ChatPage) through the Lát 2 chats adapter (src/services/l2Chats.js).
@@ -27,7 +29,7 @@ const formatDate = (timestamp) => {
     return '';
   }
 
-  return new Date(timestamp).toLocaleDateString(undefined, {
+  return new Date(timestamp).toLocaleDateString('vi-VN', {
     day: 'numeric',
     month: 'numeric',
     year: '2-digit',
@@ -47,8 +49,10 @@ const mergeChats = (current, incoming) => {
 
 const Chats = () => {
   const navigation = useNavigation();
+  const { unreadByChat } = useContext(UnreadMessagesContext);
   const [sessionReady, setSessionReady] = useState(hasL2Session());
   const [chats, setChats] = useState([]);
+  const [peers, setPeers] = useState({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
@@ -109,14 +113,34 @@ const Chats = () => {
     }
   }, [loadFirstPage, sessionReady]);
 
+  useEffect(() => {
+    let active = true;
+
+    if (hasL2Session() && chats.length > 0) {
+      resolveDirectChatPeers(chats, { keyDirectory: getL2ChatRuntime().keyDirectory })
+        .then((next) => active && setPeers(next))
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [chats]);
+
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
     loadFirstPage();
   }, [loadFirstPage]);
 
   const handleChatPress = useCallback(
-    (chat) => navigation.navigate('Chat', { chatName: chatDisplayName(chat), id: chat.id }),
-    [navigation]
+    (chat) =>
+      navigation.navigate('Chat', {
+        chatName: peers[chat.id]?.name || chatDisplayName(chat),
+        chatType: chat.type,
+        id: chat.id,
+        peerUserId: peers[chat.id]?.peerUserId,
+      }),
+    [navigation, peers]
   );
 
   const handleFabPress = useCallback(() => navigation.navigate('Users'), [navigation]);
@@ -124,14 +148,15 @@ const Chats = () => {
   const renderChat = useCallback(
     ({ item }) => (
       <ContactRow
-        name={chatDisplayName(item)}
+        name={peers[item.id]?.name || chatDisplayName(item)}
+        newMessageCount={(unreadByChat && unreadByChat[item.id]) || 0}
         subtitle={item.type === 'group' ? 'Nhóm · mã hóa đầu-cuối' : 'Mã hóa đầu-cuối'}
         subtitle2={formatDate(item.createdAt)}
         onPress={() => handleChatPress(item)}
         showForwardIcon={false}
       />
     ),
-    [handleChatPress]
+    [handleChatPress, peers, unreadByChat]
   );
 
   const renderEmpty = useCallback(

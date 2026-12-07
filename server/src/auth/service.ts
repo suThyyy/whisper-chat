@@ -1,7 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import type { ReadStream } from 'node:fs';
 import { sanitizeAuditMetadata } from '../audit/index.js';
 import { toBase64Url } from '../crypto-verification/index.js';
+import type { InboxNotifier } from '../events/inbox.js';
+import type { ReauthVerifier } from '../groups/service.js';
 import type { AuthContext } from '../messages/ports.js';
+import { forbidden, notFound, pathUuid } from '../policy/index.js';
 import { RULES, type RateLimiter } from '../rate-limit/limiter.js';
 import {
   newRefreshToken,
@@ -11,14 +15,25 @@ import {
   SESSION_MAX_MS
 } from '../sessions/refresh-token.js';
 import type { SessionDisconnector } from '../sessions/socket-registry.js';
-import { authBadRequest, authConflict, authUnauthorized, invalidCredentials } from './errors.js';
+import {
+  type AvatarVolume,
+  MAX_AVATAR_BYTES,
+  matchesImageMagic,
+  parseAvatarContentType,
+  type AvatarMime
+} from '../users/avatar-volume.js';
+import { ApiError, authBadRequest, authConflict, authUnauthorized, invalidCredentials } from './errors.js';
 import type { AccessTokens } from './jwt.js';
 import type { PasswordHasher } from './password.js';
 import { verifyAuthProof, verifyBundleSignature, type AuthPurpose } from './signing.js';
-import type { AuthStore, NewSession } from './store.js';
+import type { AuthStore, NewSession, UserRecord } from './store.js';
 import {
   validateChallengeRequest,
+  validateDeleteAccountRequest,
+  validateDeviceEnrollRequest,
   validateLoginRequest,
+  validatePasswordChangeRequest,
+  validateProfilePatch,
   validateReauthRequest,
   validateRefreshRequest,
   validateRegisterRequest,
@@ -71,11 +86,20 @@ export interface MeProfileWire extends UserProfileWire {
   globalRole: 'user' | 'admin';
 }
 
+export interface JobAcceptedWire {
+  jobId: string;
+  status: 'accepted';
+}
+
 export interface AuthServiceDeps {
   store: AuthStore;
   tokens: AccessTokens;
   hasher: PasswordHasher;
   limiter: RateLimiter;
+  reauth?: ReauthVerifier;
+  avatarVolume?: AvatarVolume;
+  canViewAvatar?: (viewerId: string, targetUserId: string) => Promise<boolean>;
+  notifier?: InboxNotifier;
   disconnector?: SessionDisconnector;
   now?: () => Date;
 }
@@ -529,6 +553,265 @@ export class AuthService {
     if (!user || user.disabledAt !== null || user.deletedAt !== null) {
       throw authUnauthorized();
     }
+    return this.toMeProfile(user);
+  }
+
+  async updateMe(auth: AuthContext, requestId: string, body: unknown): Promise<MeProfileWire> {
+    await this.deps.limiter.consume([RULES.mePatchUid, auth.userId]);
+    const patch = validateProfilePatch(body);
+    const updated = await this.deps.store.updateProfile(auth.userId, patch, this.now());
+    if (!updated) throw authUnauthorized();
+    await this.deps.store.audit({
+      action: 'user.profile_update',
+      outcome: 'ALLOWED',
+      requestId,
+      actorUserId: auth.userId,
+      actorSessionId: auth.sessionId,
+      targetType: 'user',
+      targetId: auth.userId
+    });
+    return this.toMeProfile(updated);
+  }
+
+  async changePassword(auth: AuthContext, requestId: string, body: unknown): Promise<void> {
+    await this.deps.limiter.consume([RULES.mePasswordUid, auth.userId]);
+    const input = validatePasswordChangeRequest(body);
+    if (!this.deps.reauth || !(await this.deps.reauth.verify(auth, input.reauthToken))) {
+      throw forbidden('REAUTH_REQUIRED', 'Recent re-authentication required');
+    }
+    const user = await this.deps.store.getUser(auth.userId);
+    if (!user || user.disabledAt !== null || user.deletedAt !== null) {
+      throw authUnauthorized();
+    }
+    const currentOk = await this.deps.hasher.verify(user.passwordHash, input.currentPassword);
+    if (!currentOk) {
+      await this.deps.store.audit({
+        action: 'user.password_change',
+        outcome: 'FAILED',
+        requestId,
+        actorUserId: auth.userId,
+        actorSessionId: auth.sessionId,
+        targetType: 'user',
+        targetId: auth.userId,
+        metadata: sanitizeAuditMetadata({ reason: 'credentials' })
+      });
+      throw authUnauthorized('Invalid credentials');
+    }
+
+    const newHash = await this.deps.hasher.hash(input.newPassword);
+    const now = this.now();
+    const res = await this.deps.store.changePassword(auth.userId, auth.sessionId, newHash, now);
+    if (!res.changed) throw authUnauthorized();
+
+    for (const sid of res.revokedSessionIds) {
+      this.deps.disconnector?.disconnectSession(sid, 'password_changed');
+    }
+    await this.deps.store.audit({
+      action: 'user.password_change',
+      outcome: 'ALLOWED',
+      requestId,
+      actorUserId: auth.userId,
+      actorSessionId: auth.sessionId,
+      targetType: 'user',
+      targetId: auth.userId
+    });
+  }
+
+  async deleteMe(auth: AuthContext, requestId: string, body: unknown): Promise<JobAcceptedWire> {
+    await this.deps.limiter.consume([RULES.meDeleteUid, auth.userId]);
+    const input = validateDeleteAccountRequest(body);
+    if (!this.deps.reauth || !(await this.deps.reauth.verify(auth, input.reauthToken))) {
+      throw forbidden('REAUTH_REQUIRED', 'Recent re-authentication required');
+    }
+    const now = this.now();
+    const res = await this.deps.store.deleteAccount(auth.userId, now, {
+      action: 'user.account_delete',
+      outcome: 'ALLOWED',
+      requestId,
+      actorUserId: auth.userId,
+      actorSessionId: auth.sessionId,
+      targetType: 'user',
+      targetId: auth.userId
+    });
+    if (res.kind === 'owns_group') {
+      throw authConflict('GROUP_OWNER_MUST_TRANSFER', 'Transfer ownership or dissolve your groups first');
+    }
+    if (res.kind === 'not_found') throw authUnauthorized();
+
+    if (res.previousAvatarKey && this.deps.avatarVolume) {
+      await this.deps.avatarVolume.remove(res.previousAvatarKey);
+    }
+    for (const sid of res.revokedSessionIds) {
+      this.deps.disconnector?.disconnectSession(sid, 'account_deleted');
+    }
+    this.deps.disconnector?.disconnectUser?.(auth.userId, 'account_deleted');
+    if (res.inboxEvents.length > 0) {
+      this.deps.notifier?.notify(res.inboxEvents);
+    }
+    return { jobId: randomUUID(), status: 'accepted' };
+  }
+
+  async enrollDevice(ip: string, requestId: string, body: unknown): Promise<PendingEnrollmentWire> {
+    await this.deps.limiter.consume([RULES.deviceEnrollIp, ip]);
+    const input = validateDeviceEnrollRequest(body);
+    if (!verifyBundleSignature(input.deviceBundle)) {
+      throw authBadRequest('INVALID_SIGNATURE', 'Invalid device bundle signature');
+    }
+    const now = this.now();
+    const tokenInfo = await this.deps.store.consumeEnrollmentToken(input.enrollmentToken, now);
+    if (!tokenInfo) {
+      throw authUnauthorized('Invalid or expired enrollment token');
+    }
+    const user = await this.deps.store.getUser(tokenInfo.userId);
+    if (!user || user.disabledAt !== null || user.deletedAt !== null) {
+      throw authUnauthorized('Invalid or expired enrollment token');
+    }
+    await this.deps.limiter.consume([RULES.deviceEnrollUid, user.id]);
+
+    if (tokenInfo.deviceId && tokenInfo.deviceId !== input.deviceBundle.deviceId) {
+      throw authConflict('DEVICE_MISMATCH', 'Enrollment token does not match device');
+    }
+    const proofOk = await this.consumeAndVerifyProof(
+      input.proof,
+      'enroll',
+      input.deviceBundle.deviceId,
+      input.deviceBundle.ed25519Public,
+      now
+    );
+    if (!proofOk) {
+      throw authBadRequest('INVALID_PROOF', 'Invalid or expired challenge proof');
+    }
+
+    const existing = await this.deps.store.getDevice(input.deviceBundle.deviceId);
+    if (existing) {
+      if (existing.userId !== user.id) throw authConflict('DEVICE_TAKEN', 'Device is already registered');
+      if (existing.status === 'APPROVED') throw authConflict('DEVICE_ALREADY_APPROVED', 'Device is already approved');
+      if (existing.status === 'REVOKED') throw authConflict('DEVICE_REVOKED', 'Device has been revoked');
+      if (
+        existing.currentKey &&
+        (existing.currentKey.ed25519Public !== input.deviceBundle.ed25519Public ||
+          existing.currentKey.x25519Public !== input.deviceBundle.x25519Public ||
+          existing.currentKey.keyVersion !== input.deviceBundle.keyVersion)
+      ) {
+        throw authConflict('DEVICE_KEY_MISMATCH', 'Device keys do not match pending device');
+      }
+    }
+
+    const enrollmentId = randomUUID();
+    const expiresAt = new Date(now.getTime() + ENROLLMENT_TTL_MS);
+    const challenge = {
+      id: enrollmentId,
+      purpose: 'enroll_pending',
+      challengeHash: randomBytes(CHALLENGE_BYTES).toString('hex'),
+      userId: user.id,
+      deviceId: input.deviceBundle.deviceId,
+      expiresAt
+    };
+
+    if (!existing) {
+      const created = await this.deps.store.createPendingDevice(
+        {
+          userId: user.id,
+          displayName: input.deviceBundle.displayName ?? 'Device',
+          key: this.toDeviceKey(input.deviceBundle),
+          enrollment: challenge
+        },
+        now
+      );
+      if (created === 'device_taken') throw authConflict('DEVICE_TAKEN', 'Device is already registered');
+    } else {
+      await this.deps.store.renewEnrollment(challenge);
+    }
+
+    await this.deps.store.audit({
+      action: 'device.enroll',
+      outcome: 'ALLOWED',
+      requestId,
+      actorUserId: user.id,
+      targetType: 'device',
+      targetId: input.deviceBundle.deviceId
+    });
+
+    return {
+      enrollmentId,
+      deviceId: input.deviceBundle.deviceId,
+      status: 'pending',
+      expiresAt: expiresAt.getTime()
+    };
+  }
+
+  async setMyAvatar(auth: AuthContext, requestId: string, contentType: unknown, body: unknown): Promise<void> {
+    await this.deps.limiter.consume([RULES.meAvatarPutUid, auth.userId]);
+    const mime = parseAvatarContentType(contentType);
+    if (!mime) {
+      throw authBadRequest('INVALID_IMAGE_TYPE', 'Content-Type must be image/jpeg or image/png');
+    }
+    const bytes = Buffer.isBuffer(body) ? body : Buffer.alloc(0);
+    if (bytes.length > MAX_AVATAR_BYTES) {
+      throw new ApiError(413, 'PAYLOAD_TOO_LARGE', 'Avatar exceeds 512 KiB limit');
+    }
+    if (!matchesImageMagic(mime, bytes)) {
+      throw authBadRequest('INVALID_IMAGE_FORMAT', 'Image bytes do not match Content-Type');
+    }
+    const volume = this.deps.avatarVolume;
+    if (!volume) throw new Error('AvatarVolume not configured');
+
+    const objectKey = await volume.save(bytes);
+    const updated = await this.deps.store.setUserAvatar(auth.userId, objectKey, mime, this.now());
+    if (!updated.ok) {
+      await volume.remove(objectKey);
+      throw authUnauthorized();
+    }
+    if (updated.previousObjectKey) {
+      await volume.remove(updated.previousObjectKey);
+    }
+    await this.deps.store.audit({
+      action: 'user.avatar_update',
+      outcome: 'ALLOWED',
+      requestId,
+      actorUserId: auth.userId,
+      actorSessionId: auth.sessionId,
+      targetType: 'user',
+      targetId: auth.userId
+    });
+  }
+
+  async deleteMyAvatar(auth: AuthContext, requestId: string): Promise<void> {
+    await this.deps.limiter.consume([RULES.meAvatarDeleteUid, auth.userId]);
+    const cleared = await this.deps.store.clearUserAvatar(auth.userId, this.now());
+    if (!cleared.ok) throw authUnauthorized();
+    if (cleared.previousObjectKey && this.deps.avatarVolume) {
+      await this.deps.avatarVolume.remove(cleared.previousObjectKey);
+    }
+    await this.deps.store.audit({
+      action: 'user.avatar_delete',
+      outcome: 'ALLOWED',
+      requestId,
+      actorUserId: auth.userId,
+      actorSessionId: auth.sessionId,
+      targetType: 'user',
+      targetId: auth.userId
+    });
+  }
+
+  async getUserAvatar(
+    auth: AuthContext,
+    userIdParam: string
+  ): Promise<{ stream: ReadStream; size: number; mime: AvatarMime }> {
+    await this.deps.limiter.consume([RULES.userAvatarGetUid, auth.userId]);
+    const targetUserId = pathUuid(userIdParam);
+    if (targetUserId !== auth.userId) {
+      const allowed = this.deps.canViewAvatar ? await this.deps.canViewAvatar(auth.userId, targetUserId) : false;
+      if (!allowed) throw notFound();
+    }
+    const meta = await this.deps.store.getUserAvatarMeta(targetUserId);
+    if (!meta || !this.deps.avatarVolume) throw notFound();
+    const opened = await this.deps.avatarVolume.open(meta.objectKey);
+    if (!opened) throw notFound();
+    return { stream: opened.stream, size: opened.size, mime: meta.mime };
+  }
+
+  private toMeProfile(user: UserRecord): MeProfileWire {
     return {
       id: user.id,
       displayName: user.displayName,

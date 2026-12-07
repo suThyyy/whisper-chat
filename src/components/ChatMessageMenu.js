@@ -68,7 +68,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'white',
     borderTopLeftRadius: 16,
     borderTopRightRadius: 16,
-    paddingBottom: 16,
+    paddingBottom: 28,
     paddingTop: 8,
   },
   title: {

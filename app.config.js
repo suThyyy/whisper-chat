@@ -26,6 +26,10 @@ export default {
         backgroundColor: '#ffffff',
       },
       package: 'com.whisperchat.app',
+      blockedPermissions: [
+        'android.permission.SYSTEM_ALERT_WINDOW',
+        'android.permission.RECORD_AUDIO',
+      ],
       ...(fs.existsSync('./google-services.json')
         ? { googleServicesFile: './google-services.json' }
         : {}),
@@ -39,9 +43,20 @@ export default {
       'expo-notifications',
       'expo-video',
       'expo-secure-store',
+      [
+        'expo-camera',
+        {
+          cameraPermission:
+            'Cho phép WhisperChat truy cập camera để quét mã QR Safety Number.',
+          microphonePermission: false,
+          recordAudioAndroid: false,
+          barcodeScannerEnabled: true,
+        },
+      ],
       './plugins/withGradleArch',
       './plugins/withNetworkSecurity',
       './plugins/withAndroidHardening',
+      './plugins/withReleaseSigning',
     ],
     extra: {
       apiKey: process.env.EXPO_PUBLIC_API_KEY,

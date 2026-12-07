@@ -22,6 +22,12 @@ export const createGroupsApi = ({ baseUrl, getAccessToken, fetchImpl, request } 
         path: `/groups/${encodeSegment(chatId)}/invites`,
         body: { userId },
       }),
+    dissolveGroup: ({ chatId, reauthToken } = {}) =>
+      client.request({
+        headers: reauthToken ? { 'X-Reauth-Token': reauthToken } : {},
+        method: 'DELETE',
+        path: `/groups/${encodeSegment(chatId)}`,
+      }),
     leaveGroup: ({ chatId } = {}) =>
       client.request({ method: 'POST', path: `/groups/${encodeSegment(chatId)}/leave` }),
     listGroupInvites: () => client.request({ method: 'GET', path: '/group-invites' }),
@@ -33,6 +39,12 @@ export const createGroupsApi = ({ baseUrl, getAccessToken, fetchImpl, request } 
       client.request({
         method: 'DELETE',
         path: `/groups/${encodeSegment(chatId)}/members/${encodeSegment(userId)}`,
+      }),
+    transferGroupOwner: ({ chatId, newOwnerUserId, reauthToken } = {}) =>
+      client.request({
+        body: { newOwnerUserId, reauthToken },
+        method: 'POST',
+        path: `/groups/${encodeSegment(chatId)}/transfer-owner`,
       }),
   };
 };

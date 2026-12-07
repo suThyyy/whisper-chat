@@ -1,0 +1,15 @@
+{
+  "id": "10000000-0000-4000-8000-000000000001",
+  "status": "pending",
+  "keyVersion": 1,
+  "displayName": "Alice Second Phone",
+  "enrolledAt": 1795852800000,
+  "revokedAt": null,
+  "bundle": {
+    "deviceId": "10000000-0000-4000-8000-000000000001",
+    "keyVersion": 1,
+    "x25519Public": "ERERERERERERERERERERERERERERERERERERERERERE",
+    "ed25519Public": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+    "bundleSignature": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMw"
+  }
+}

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: WhisperChat Secure Gateway API
-  version: 1.4.0
+  version: 1.5.0
   description: Frozen P0 contract. Ciphertext only; unknown request fields are rejected.
 servers:
   - url: https://whisperchat.lan:8443/v1
@@ -130,6 +130,51 @@ paths:
       responses:
         '202': {description: Deletion accepted, content: {application/json: {schema: {$ref: '#/components/schemas/JobAccepted'}}}}
         '409': {$ref: '#/components/responses/Conflict'}
+  /me/avatar:
+    put:
+      tags: [Profile]
+      operationId: uploadMyAvatar
+      description: Uploads caller's profile avatar (NOT E2EE; stored in gateway volume). Binary image/jpeg or image/png, max 512 KiB, magic-byte checked. v1.5.0.
+      x-rate-limit: {limit: 10, window: 1h, keys: [uid], bodyMaxBytes: 524288}
+      requestBody:
+        required: true
+        content:
+          image/jpeg: {schema: {type: string, format: binary, maxLength: 524288}}
+          image/png: {schema: {type: string, format: binary, maxLength: 524288}}
+      responses:
+        '204': {description: Avatar uploaded (not E2EE)}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+    delete:
+      tags: [Profile]
+      operationId: deleteMyAvatar
+      description: Removes caller's profile avatar (idempotent; 204 even if unset). v1.5.0.
+      x-rate-limit: {limit: 10, window: 1h, keys: [uid]}
+      responses:
+        '204': {description: Avatar deleted}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /users/{userId}/avatar:
+    get:
+      tags: [Profile]
+      operationId: getUserAvatar
+      description: Downloads a user's avatar (NOT E2EE). Allowed only for self, accepted friends, or active co-members of a live non-blocked chat; others receive 404. v1.5.0.
+      x-rate-limit: {limit: 60, window: 60s, keys: [uid]}
+      parameters: [{$ref: '#/components/parameters/UserId'}]
+      responses:
+        '200':
+          description: User avatar image (not E2EE)
+          headers:
+            Cache-Control: {schema: {type: string}}
+            X-Content-Type-Options: {schema: {const: nosniff}}
+          content:
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/png: {schema: {type: string, format: binary}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
   /users:
     get:
       tags: [Profile]
@@ -564,6 +609,18 @@ paths:
       responses:
         '204': {description: User disabled, sessions revoked}
         '403': {$ref: '#/components/responses/Forbidden'}
+  /security-events:
+    post:
+      tags: [Devices]
+      operationId: reportSecurityEvent
+      description: Reports an insecure client environment signal (rooted or emulator) for audit logging. v1.5.0.
+      x-rate-limit: {limit: 5, window: 1h, keys: [device]}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SecurityEventRequest'}}}}
+      responses:
+        '204': {description: Security event recorded}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/RateLimited'}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -810,6 +867,9 @@ components:
         displayName: {type: string}
         enrolledAt: {type: integer, minimum: 0}
         revokedAt: {type: [integer, 'null'], minimum: 0}
+        bundle:
+          description: Current DeviceBundle for the caller's own device (so an approving device can inspect and sign the pending device's public keys). v1.5.0.
+          $ref: '#/components/schemas/DeviceBundle'
     Session:
       type: object
       additionalProperties: false
@@ -1084,3 +1144,9 @@ components:
       additionalProperties: false
       required: [reason, reauthToken]
       properties: {reason: {type: string, minLength: 3, maxLength: 300}, reauthToken: {type: string, minLength: 20}}
+    SecurityEventRequest:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: {enum: [rooted, emulator]}

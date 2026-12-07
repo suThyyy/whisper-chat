@@ -4,6 +4,8 @@
  * in-memory one mirrors it for route tests.
  */
 
+import type { InboxEventRecord } from '../events/inbox.js';
+
 export type GlobalRole = 'USER' | 'ADMIN';
 export type DeviceState = 'PENDING' | 'APPROVED' | 'REVOKED';
 
@@ -13,6 +15,8 @@ export interface UserRecord {
   passwordHash: string;
   displayName: string;
   about: string;
+  avatarObjectKey: string | null;
+  avatarMime: 'image/jpeg' | 'image/png' | null;
   globalRole: GlobalRole;
   createdAt: Date;
   disabledAt: Date | null;
@@ -43,6 +47,7 @@ export interface DeviceSummary {
   displayName: string;
   enrolledAt: Date;
   revokedAt: Date | null;
+  bundle: DeviceKeyRecord | null;
 }
 
 export interface SessionSummary {
@@ -134,15 +139,46 @@ export type DisableUserResult =
   | { kind: 'not_found' }
   | { kind: 'sole_admin' };
 
+export type DeleteAccountResult =
+  | { kind: 'deleted'; revokedSessionIds: string[]; previousAvatarKey: string | null; inboxEvents: InboxEventRecord[] }
+  | { kind: 'owns_group' }
+  | { kind: 'not_found' };
+
+export type ApproveDeviceResult =
+  | { kind: 'approved'; device: DeviceSummary }
+  | { kind: 'not_found' }
+  | { kind: 'not_approved_approver' }
+  | { kind: 'revoked' }
+  | { kind: 'already_approved' }
+  | { kind: 'invalid_signature' }
+  | { kind: 'max_devices' };
+
 export interface AuthStore {
   insertChallenge(challenge: ChallengeRecord): Promise<void>;
   /** Marks the challenge used iff unused, unexpired and of `purpose`; returns its hash, else null. */
   consumeChallenge(id: string, purpose: string, now: Date): Promise<string | null>;
+  consumeEnrollmentToken(id: string, now: Date): Promise<{ userId: string; deviceId: string | null } | null>;
 
   findUserByEmail(normalizedEmail: string): Promise<UserRecord | null>;
   getUser(userId: string): Promise<UserRecord | null>;
   /** User + approved first device + key version 1 row + session + first refresh token, atomically. */
   createAccount(account: NewAccount, now: Date): Promise<'created' | 'email_taken' | 'device_taken'>;
+  updateProfile(userId: string, patch: { displayName?: string; about?: string }, now: Date): Promise<UserRecord | null>;
+  changePassword(
+    userId: string,
+    keepSessionId: string,
+    newPasswordHash: string,
+    now: Date
+  ): Promise<{ changed: boolean; revokedSessionIds: string[] }>;
+  deleteAccount(userId: string, now: Date, audit: AuditRecord): Promise<DeleteAccountResult>;
+  setUserAvatar(
+    userId: string,
+    objectKey: string,
+    mime: 'image/jpeg' | 'image/png',
+    now: Date
+  ): Promise<{ ok: boolean; previousObjectKey: string | null }>;
+  clearUserAvatar(userId: string, now: Date): Promise<{ ok: boolean; previousObjectKey: string | null }>;
+  getUserAvatarMeta(userId: string): Promise<{ objectKey: string; mime: 'image/jpeg' | 'image/png' } | null>;
 
   getDevice(deviceId: string): Promise<DeviceRecord | null>;
   /** Exact (user, device, keyVersion), history included. */
@@ -154,6 +190,15 @@ export interface AuthStore {
   createPendingDevice(device: NewPendingDevice, now: Date): Promise<'created' | 'device_taken'>;
   /** Re-issues the enrollment handle of a still-pending device. */
   renewEnrollment(enrollment: ChallengeRecord): Promise<void>;
+  approveDevice(params: {
+    userId: string;
+    approvingDeviceId: string;
+    targetDeviceId: string;
+    approvalSignature: string;
+    maxApprovedDevices: number;
+    now: Date;
+    verifySignature: (approvingEd25519Public: string, target: DeviceKeyRecord) => boolean;
+  }): Promise<ApproveDeviceResult>;
 
   listUserDevices(userId: string): Promise<DeviceSummary[]>;
   listUserSessions(userId: string): Promise<SessionSummary[]>;

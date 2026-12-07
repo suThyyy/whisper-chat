@@ -127,6 +127,13 @@ const createMemoryCacheStore = () => {
   let n = 0;
 
   return {
+    read: async (uri) => {
+      if (!written.has(uri)) {
+        throw new Error(`Missing cached blob: ${uri}`);
+      }
+
+      return written.get(uri).slice();
+    },
     remove: async (uri) => {
       written.delete(uri);
     },

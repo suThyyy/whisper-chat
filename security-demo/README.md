@@ -1,6 +1,6 @@
-# WhisperChat Secure — Attack kit (a–g)
+# WhisperChat Secure — Attack kit (a–i)
 
-Bộ kịch bản tấn công/kiểm chứng cho demo theo `docs/plan/02-final-plan.md` mục 8. Trạng thái: **skeleton P0 (T-04)** — có guard, kế hoạch, assertion, MASVS mapping; logic gọi API thật hiện thực ở T-21 dựa trên `contracts/openapi.yaml` v1.0.0 (frozen-approved).
+Bộ kịch bản tấn công/kiểm chứng cho demo theo `docs/plan/02-final-plan.md` mục 8 và `docs/report/ke-hoach-bao-cao.md` mục 5. Tất cả script dùng `security-demo/lib/guard.js`.
 
 > Chỉ chạy trên host/DB demo của nhóm. Không chạy trên production hoặc dữ liệu thật. Không có secret trong thư mục này.
 
@@ -13,8 +13,10 @@ Bộ kịch bản tấn công/kiểm chứng cho demo theo `docs/plan/02-final-p
 | c | `c-tamper/` | Lật 1 bit ciphertext/tag/AAD/wrap/signature (SQL fixture quyền demo) → client "Không xác thực được tin nhắn" | T-12, T-15, T-21 | CRYPTO |
 | d | `d-replay/` | Replay đổi messageId/chat/counter → reject; exact retry cùng hash → 200 idempotent, đúng 1 message/unread/event | T-13, T-15, T-21 | CRYPTO, NETWORK |
 | e | `e-refresh-reuse/` | Refresh R1→R2 rồi reuse R1 → family + sid revoked, socket disconnect, access cũ bị chặn; sid độc lập không ảnh hưởng | T-05, T-09, T-21 | AUTH |
-| f | `f-mitm-pinning/` | Proxy CA trust ở control build: MITM thành công; pinned build cùng trust: REST/file/WSS fail; direct pass | T-03, T-21, T-22 | NETWORK |
-| g | `g-at-rest/` | Dump AsyncStorage/cache trên rooted emulator → không plaintext/password/refresh/private key | T-07, T-12, T-17, T-21 | STORAGE, CRYPTO |
+| f | `f-mitm-pinning/` | Node TLS MITM proxy (CA giả): client không pin bị đọc REST+WSS; pinned client từ chối cả REST+WSS; APK release nhúng SPKI pin-set | T-03, T-21, T-22 | NETWORK |
+| g | `g-at-rest/` | Outbox AES-256-GCM + SecureStore + `allowBackup=false`; quét `/data/data/com.whisperchat.app` khi có AVD Google APIs root được | T-07, T-12, T-17, T-21 | STORAGE, CRYPTO |
+| h | `h-sqli/` | SQLi vào search, login, ID, cursor qua gateway nối Postgres tạm cổng 55444 + bản đối chứng ghép chuỗi trên DB tạm | P3 | CODE |
+| i | `i-db-dump/` | Tạo dữ liệu thật qua API trên DB tạm cổng 55445, `pg_dump`, assert 0 plaintext/password/refresh token, hash refresh bị từ chối 401, liệt kê metadata | P3 | STORAGE, CRYPTO, AUTH |
 
 a–f là MUST; g chạy nếu có môi trường root (mã hóa outbox/secrets vẫn MUST dù không quay được dump). Mapping theo **nhóm control** MASVS, không tuyên bố đạt toàn bộ control/certification.
 

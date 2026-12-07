@@ -7,6 +7,12 @@ export const createDevicesApi = ({ baseUrl, getAccessToken, fetchImpl, request }
   const client = request ? { request } : createHttpClient({ baseUrl, getAccessToken, fetchImpl });
 
   return {
+    approveDevice: ({ approvalSignature, approvingDeviceId, deviceId, reauthToken } = {}) =>
+      client.request({
+        body: { approvalSignature, approvingDeviceId, reauthToken },
+        method: 'POST',
+        path: `/devices/${encodeSegment(deviceId)}/approve`,
+      }),
     deletePushToken: ({ deviceId } = {}) =>
       client.request({
         method: 'DELETE',
@@ -14,6 +20,12 @@ export const createDevicesApi = ({ baseUrl, getAccessToken, fetchImpl, request }
       }),
     listDevices: () => client.request({ method: 'GET', path: '/devices' }),
     listSessions: () => client.request({ method: 'GET', path: '/sessions' }),
+    reportSecurityEvent: ({ kind } = {}) =>
+      client.request({
+        body: { kind },
+        method: 'POST',
+        path: '/security-events',
+      }),
     revokeDevice: ({ deviceId } = {}) =>
       client.request({
         method: 'DELETE',

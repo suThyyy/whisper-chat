@@ -114,4 +114,9 @@ export async function authRoutes(scope: FastifyInstance, deps: AuthRouteDeps): P
     const result = await deps.service.reauth(auth, request.ip, request.id, request.body);
     return reply.status(200).send(result);
   });
+
+  scope.post('/devices/enroll', { bodyLimit: MAX_AUTH_BODY_BYTES }, async (request, reply) => {
+    const result = await deps.service.enrollDevice(request.ip, request.id, request.body);
+    return reply.status(202).send(result);
+  });
 }

@@ -6,14 +6,17 @@ import {
   View,
   Image,
   Alert,
-  TextInput,
+  Platform,
   StatusBar,
+  ScrollView,
   StyleSheet,
   TouchableOpacity,
+  KeyboardAvoidingView,
 } from 'react-native';
 
 import backImage from '../assets/background.png';
 import { colors, spacing } from '../config/constants';
+import AppTextInput from '../components/AppTextInput';
 import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
 import {
   EMAIL_MAX_LENGTH,
@@ -39,7 +42,7 @@ export default function SignUp({ navigation }) {
     const trimmedUsername = username.trim();
 
     if (!trimmedUsername || !trimmedEmail || !password) {
-      Alert.alert('Missing details', 'Please enter your name, email, and password.');
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên hiển thị, email và mật khẩu.');
       return;
     }
 
@@ -49,7 +52,7 @@ export default function SignUp({ navigation }) {
       password,
     });
     if (invalid) {
-      Alert.alert('Signup failed', invalid);
+      Alert.alert('Đăng ký thất bại', invalid);
       return;
     }
 
@@ -57,7 +60,7 @@ export default function SignUp({ navigation }) {
     try {
       await register({ displayName: trimmedUsername, email: trimmedEmail, password });
     } catch (error) {
-      Alert.alert('Signup failed', describeAuthError(error, 'register'));
+      Alert.alert('Đăng ký thất bại', describeAuthError(error, 'register'));
     } finally {
       setSubmitting(false);
     }
@@ -66,53 +69,63 @@ export default function SignUp({ navigation }) {
   return (
     <View style={styles.container}>
       <Image source={backImage} style={styles.backImage} />
-      <View style={styles.whiteSheet} />
-      <SafeAreaView style={styles.form}>
-        <Text style={styles.title}>Sign Up</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Enter name"
-          autoCapitalize="none"
-          keyboardType="name-phone-pad"
-          textContentType="name"
-          autoFocus
-          maxLength={DISPLAY_NAME_MAX_LENGTH}
-          value={username}
-          onChangeText={setUsername}
-        />
-        <TextInput
-          style={styles.input}
-          placeholder="Enter email"
-          autoCapitalize="none"
-          keyboardType="email-address"
-          textContentType="emailAddress"
-          maxLength={EMAIL_MAX_LENGTH}
-          value={email}
-          onChangeText={setEmail}
-        />
-        <TextInput
-          style={styles.input}
-          placeholder="Enter password (12-128 characters)"
-          autoCapitalize="none"
-          autoCorrect={false}
-          secureTextEntry
-          textContentType="newPassword"
-          maxLength={PASSWORD_MAX_LENGTH}
-          value={password}
-          onChangeText={setPassword}
-        />
-        <TouchableOpacity style={styles.button} onPress={onHandleSignup} disabled={submitting}>
-          <Text style={styles.buttonLabel}>Sign Up</Text>
-        </TouchableOpacity>
-        <View style={styles.footerRow}>
-          <Text style={styles.footerText}>
-            Already have an account?{' '}
-          </Text>
-          <TouchableOpacity onPress={() => navigation.navigate('Login')}>
-            <Text style={styles.footerLink}>Log In</Text>
-          </TouchableOpacity>
-        </View>
-      </SafeAreaView>
+      <View style={styles.whiteSheet}>
+        <SafeAreaView edges={['bottom']} style={styles.form}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={styles.keyboardView}
+          >
+            <ScrollView
+              contentContainerStyle={styles.scrollContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={styles.title}>Đăng ký</Text>
+              <AppTextInput
+                style={styles.input}
+                placeholder="Nhập tên hiển thị"
+                autoCapitalize="none"
+                keyboardType="name-phone-pad"
+                textContentType="name"
+                autoFocus
+                maxLength={DISPLAY_NAME_MAX_LENGTH}
+                value={username}
+                onChangeText={setUsername}
+              />
+              <AppTextInput
+                style={styles.input}
+                placeholder="Nhập email"
+                autoCapitalize="none"
+                keyboardType="email-address"
+                textContentType="emailAddress"
+                maxLength={EMAIL_MAX_LENGTH}
+                value={email}
+                onChangeText={setEmail}
+              />
+              <AppTextInput
+                style={styles.input}
+                placeholder="Nhập mật khẩu (12–128 ký tự)"
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                textContentType="newPassword"
+                maxLength={PASSWORD_MAX_LENGTH}
+                value={password}
+                onChangeText={setPassword}
+              />
+              <TouchableOpacity style={styles.button} onPress={onHandleSignup} disabled={submitting}>
+                <Text style={styles.buttonLabel}>Đăng ký</Text>
+              </TouchableOpacity>
+              <View style={styles.footerRow}>
+                <Text style={styles.footerText}>Đã có tài khoản? </Text>
+                <TouchableOpacity onPress={() => navigation.navigate('Login')}>
+                  <Text style={styles.footerLink}>Đăng nhập</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </View>
       <StatusBar barStyle="light-content" />
     </View>
   );
@@ -160,7 +173,6 @@ const styles = StyleSheet.create({
   },
   form: {
     flex: 1,
-    justifyContent: 'center',
     marginHorizontal: spacing.xl,
   },
   input: {
@@ -170,6 +182,14 @@ const styles = StyleSheet.create({
     height: 58,
     marginBottom: spacing.sm,
     padding: 12,
+  },
+  keyboardView: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingVertical: spacing.lg,
   },
   title: {
     alignSelf: 'center',
@@ -181,9 +201,9 @@ const styles = StyleSheet.create({
   whiteSheet: {
     backgroundColor: '#fff',
     borderTopLeftRadius: 60,
-    bottom: 0,
-    height: '75%',
-    position: 'absolute',
+    flex: 1,
+    marginTop: 150,
+    overflow: 'hidden',
     width: '100%',
   },
 });

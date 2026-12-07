@@ -17,6 +17,18 @@ import {
 
 const LOCAL_ROOT_KEY_BYTES = 32;
 
+/* eslint-disable global-require -- AsyncStorage is loaded lazily so tests without its native mock stay unaffected */
+const getDefaultAsyncStorage = () => {
+  try {
+    const mod = require('@react-native-async-storage/async-storage');
+
+    return mod && mod.default ? mod.default : mod;
+  } catch (error) {
+    return null;
+  }
+};
+/* eslint-enable global-require */
+
 const slot = (...parts) => ['wc', ...parts].join('.');
 
 const emailSlot = (email) =>
@@ -41,7 +53,26 @@ const parseJson = (text) => {
   }
 };
 
-export const createSecureStorage = ({ backend = SecureStore } = {}) => {
+export const clearUserAsyncStorage = async ({ userId, asyncStorage } = {}) => {
+  const store = asyncStorage || getDefaultAsyncStorage();
+
+  if (!userId || !store || typeof store.getAllKeys !== 'function') {
+    return;
+  }
+
+  const uidPart = encodeURIComponent(String(userId));
+  const keys = await store.getAllKeys();
+  const userKeys = (keys || []).filter(
+    (key) =>
+      typeof key === 'string' &&
+      key.startsWith('wc:') &&
+      (key.includes(`:${uidPart}:`) || key.endsWith(`:${uidPart}`))
+  );
+
+  await Promise.all(userKeys.map((key) => store.removeItem(key)));
+};
+
+export const createSecureStorage = ({ backend = SecureStore, asyncStorage } = {}) => {
   const options = { keychainAccessible: backend.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 
   const read = (key) => backend.getItemAsync(key, options);
@@ -71,6 +102,7 @@ export const createSecureStorage = ({ backend = SecureStore } = {}) => {
   const saveRefreshToken = ({ userId, deviceId }, token) => write(slot('rt', userId, deviceId), token);
   const loadRefreshToken = ({ userId, deviceId }) => read(slot('rt', userId, deviceId));
   const deleteRefreshToken = ({ userId, deviceId }) => remove(slot('rt', userId, deviceId));
+  const deleteLocalRootKey = ({ userId, deviceId }) => remove(slot('root', userId, deviceId));
 
   const getOrCreateLocalRootKey = async ({ userId, deviceId }) => {
     const key = slot('root', userId, deviceId);
@@ -98,10 +130,34 @@ export const createSecureStorage = ({ backend = SecureStore } = {}) => {
   const loadDeviceIndex = async (email) => parseJson(await read(emailSlot(email)));
   const deleteDeviceIndex = (email) => remove(emailSlot(email));
 
+  const wipeAccountData = async ({ userId, deviceId, keyVersion = 1, email } = {}) => {
+    const tasks = [clearCurrent()];
+
+    if (userId && deviceId) {
+      tasks.push(
+        deleteRefreshToken({ deviceId, userId }),
+        deleteLocalRootKey({ deviceId, userId }),
+        deleteDeviceSecrets({ deviceId, keyVersion, userId }),
+        deleteDeviceSecrets({ deviceId, keyVersion, userId: null })
+      );
+    }
+
+    if (email) {
+      tasks.push(deleteDeviceIndex(email));
+    }
+
+    if (userId) {
+      tasks.push(clearUserAsyncStorage({ asyncStorage, userId }));
+    }
+
+    await Promise.allSettled(tasks);
+  };
+
   return {
     clearCurrent,
     deleteDeviceIndex,
     deleteDeviceSecrets,
+    deleteLocalRootKey,
     deleteRefreshToken,
     getOrCreateLocalRootKey,
     loadCurrent,
@@ -112,5 +168,6 @@ export const createSecureStorage = ({ backend = SecureStore } = {}) => {
     saveDeviceIndex,
     saveDeviceSecrets,
     saveRefreshToken,
+    wipeAccountData,
   };
 };

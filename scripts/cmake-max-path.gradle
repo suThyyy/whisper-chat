@@ -1,0 +1,26 @@
+def stagingDirs = [
+    ':react-native-worklets': 'D:/c/48b70bc3',
+    ':react-native-screens': 'D:/c/88f9a600',
+    ':react-native-reanimated': 'D:/c/891a9590',
+    ':react-native-gesture-handler': 'D:/c/a3835a38',
+    ':app': 'D:/c/a70e9ffe',
+    ':expo-modules-core': 'D:/c/fcf2d133',
+]
+
+allprojects { proj ->
+    proj.afterEvaluate {
+        def androidExt = proj.extensions.findByName('android')
+        if (androidExt != null && androidExt.hasProperty('externalNativeBuild')) {
+            def cmakeExt = androidExt.externalNativeBuild.cmake
+            if (cmakeExt != null) {
+                def targetDir = stagingDirs[proj.path]
+                if (targetDir == null) {
+                    def digest = java.security.MessageDigest.getInstance('SHA-256').digest(proj.path.bytes)
+                    def hex = digest.encodeHex().toString().substring(0, 8)
+                    targetDir = "D:/c/${hex}"
+                }
+                cmakeExt.buildStagingDirectory = new File(targetDir)
+            }
+        }
+    }
+}

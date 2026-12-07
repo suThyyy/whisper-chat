@@ -1,5 +1,20 @@
 # Contract changelog
 
+## 1.5.0 — 2026-12-07
+
+Thay đổi chỉ thêm (minor), owner duyệt ngày 2026-12-07. Không làm gãy các route, field hay phân quyền của 1.4.0.
+
+- `Device` schema (trả về bởi `GET /devices` và `POST /devices/{deviceId}/approve`) thêm trường tùy chọn `bundle` (`DeviceBundle`), chỉ trả cho thiết bị của chính người gọi để thiết bị duyệt kiểm tra `bundleSignature`, tính mã đối chiếu 30 chữ số (`whisperchat/device-compare/v1`) và ký `approvalSignature` (`whisperchat/device-approval/v1`).
+- Thêm vector ký dùng chung `server/test/fixtures/device-approval.vector.json`.
+- Thêm 3 route ảnh đại diện (lưu ý: **avatar KHÔNG E2EE**, lưu trên volume của gateway với tên tệp ngẫu nhiên):
+  - `PUT /me/avatar` (`uploadMyAvatar`, `10/1h/uid`): Bearer auth, body nhị phân `image/jpeg` hoặc `image/png`, tối đa 512 KiB (`524288` byte), kiểm tra magic bytes tương ứng MIME, trả `204` (`413` nếu vượt cap, `400` nếu sai MIME/magic).
+  - `DELETE /me/avatar` (`deleteMyAvatar`, `10/1h/uid`): Bearer auth, idempotent, trả `204` kể cả khi chưa có avatar.
+  - `GET /users/{userId}/avatar` (`getUserAvatar`, `60/60s/uid`): Bearer auth, trả `200` kèm ảnh + `X-Content-Type-Options: nosniff` + `Cache-Control: private` chỉ cho chính mình, bạn bè `accepted` (không block), hoặc thành viên chung cuộc trò chuyện còn hoạt động; mọi trường hợp khác hoặc chưa có avatar trả `404`.
+- Thêm `POST /security-events` (`reportSecurityEvent`, `5/1h/device`): Bearer auth, body đóng `{kind: "rooted" | "emulator"}`, ghi `AuditEvent`, trả `204` (`429` nếu vượt giới hạn).
+- DB (migration mới chỉ thêm cột trên `"User"`): `"User"."avatarObjectKey"` (`VARCHAR(128)`) và `"User"."avatarMime"` (`VARCHAR(32)`).
+- Thêm fixtures hợp lệ và không hợp lệ cho `Device` kèm `bundle`, `DeviceApprovalRequest`, `ProfilePatch`, và `SecurityEventRequest`; khai báo trong `tests/contracts/fixture-map.json` và `tests/contracts/expected-endpoints.json`.
+- Không đổi `e2ee-envelope.schema.json`.
+
 ## 1.4.0 — 2026-11-29
 
 Thay đổi response (minor), owner duyệt ngày 29/11/2026.

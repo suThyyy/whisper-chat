@@ -2,10 +2,9 @@ jest.mock('@react-native-async-storage/async-storage', () =>
   // eslint-disable-next-line global-require
   require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 );
-jest.mock('firebase/firestore', () => ({}));
-jest.mock('../../src/config/firebase', () => ({ auth: { currentUser: null }, database: {} }));
 
 const helpers = require('../security/e2ee-helpers');
+const { signDeviceBundle } = require('../../src/platform/security/authSigning');
 const { createL2ChatRuntime } = require('../../src/realtime/l2ChatRuntime');
 const { ITEM_STATUS } = require('../../src/services/chatTimeline');
 const { buildAttachmentEnvelope } = require('../../src/services/chatMessageService');
@@ -151,9 +150,8 @@ describe('encrypted attachment round trip (fake gateway)', () => {
 
     const opened = await watcher.handle.openAttachment(messageId);
     expect(opened.isImage).toBe(true);
-    expect(opened.uri).toMatch(/^file:\/\/\/cache\/wc-[0-9a-f]{32}\.png$/);
-    expect(opened.uri).not.toContain('so-do');
-    expect([...ctx.b.store.written.get(opened.uri)]).toEqual([...PNG]);
+    expect(opened.uri).toBe(`data:image/png;base64,${Buffer.from(PNG).toString('base64')}`);
+    expect(ctx.b.store.written.size).toBe(0);
 
     const downloads = ctx.gateway.state.requests.filter((r) => r.path.startsWith('/attachments/'));
     expect(downloads).toEqual([{ method: 'GET', path: `/attachments/${item.attachment.attachmentId}` }]);
@@ -305,7 +303,7 @@ describe('recall, hide, clear, expiry and search', () => {
     const messageId = await ctx.a.runtime.sendText(CHAT_ID, 'tự hủy', { ttlMs: 60000 });
     const fileId = await ctx.a.runtime.sendAttachment(
       CHAT_ID,
-      { bytes: PNG, declaredMime: 'image/png', filename: 'x.png' },
+      { bytes: Uint8Array.from(Buffer.from('%PDF-1.4 test')), declaredMime: 'application/pdf', filename: 'x.pdf' },
       { ttlMs: 60000 }
     );
     await ctx.a.runtime.flushOutbox();
@@ -390,9 +388,19 @@ describe('safety number and key change banner', () => {
     const watcher = await watch(ctx.b.runtime);
     await watcher.handle.getSafetyInfo();
     const evil = helpers.makeGroup(2, 1).devices[0];
+    const signedEvil = signDeviceBundle({
+      deviceId: ctx.alice.deviceId,
+      keyVersion: ctx.alice.keyVersion,
+      keys: evil.keys,
+    });
     ctx.gateway.state.rosterDevices = ctx.gateway.state.rosterDevices.map((device) =>
       device.userId === ctx.alice.userId
-        ? { ...device, ed25519Public: evil.bundle.ed25519Public, x25519Public: evil.bundle.x25519Public }
+        ? {
+            ...device,
+            bundleSignature: signedEvil.bundleSignature,
+            ed25519Public: signedEvil.ed25519Public,
+            x25519Public: signedEvil.x25519Public,
+          }
         : device
     );
 

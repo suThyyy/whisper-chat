@@ -74,9 +74,9 @@ describe('Login screen', () => {
 
     expect(screen.queryByText(PENDING_TITLE)).toBeNull();
 
-    typeInto('Enter email', EMAIL);
-    typeInto('Enter password', PASSWORD);
-    await pressLast('Log In');
+    typeInto('Nhập email', EMAIL);
+    typeInto('Nhập mật khẩu', PASSWORD);
+    await pressLast('Đăng nhập');
 
     await waitFor(() => expect(screen.getByText(PENDING_TITLE)).toBeTruthy());
     expect(Alert.alert).not.toHaveBeenCalled();
@@ -91,27 +91,30 @@ describe('Login screen', () => {
 
     renderLogin(makeSession());
 
-    typeInto('Enter email', EMAIL);
-    typeInto('Enter password', 'a wrong password here');
-    await pressLast('Log In');
+    typeInto('Nhập email', EMAIL);
+    typeInto('Nhập mật khẩu', 'a wrong password here');
+    await pressLast('Đăng nhập');
     await waitFor(() => expect(Alert.alert).toHaveBeenCalledTimes(1));
 
-    typeInto('Enter email', 'nobody@example.com');
-    await pressLast('Log In');
+    typeInto('Nhập email', 'nobody@example.com');
+    await pressLast('Đăng nhập');
     await waitFor(() => expect(Alert.alert).toHaveBeenCalledTimes(2));
 
-    expect(Alert.alert.mock.calls[0]).toEqual(['Login failed', 'Incorrect email or password.']);
+    expect(Alert.alert.mock.calls[0]).toEqual([
+      'Đăng nhập thất bại',
+      'Email hoặc mật khẩu không đúng.',
+    ]);
     expect(Alert.alert.mock.calls[1]).toEqual(Alert.alert.mock.calls[0]);
   });
 
   it('does not call the gateway for an empty form', async () => {
     renderLogin(makeSession());
 
-    await pressLast('Log In');
+    await pressLast('Đăng nhập');
 
     expect(Alert.alert).toHaveBeenCalledWith(
-      'Missing details',
-      'Please enter both your email and password.'
+      'Thiếu thông tin',
+      'Vui lòng nhập đầy đủ email và mật khẩu.'
     );
     expect(gateway.calls).toHaveLength(0);
   });
@@ -126,20 +129,20 @@ describe('SignUp screen', () => {
     );
 
   const fillForm = (password) => {
-    typeInto('Enter name', 'Ann');
-    typeInto('Enter email', EMAIL);
-    typeInto('Enter password (12-128 characters)', password);
+    typeInto('Nhập tên hiển thị', 'Ann');
+    typeInto('Nhập email', EMAIL);
+    typeInto('Nhập mật khẩu (12–128 ký tự)', password);
   };
 
   it('rejects passwords shorter than 12 characters without calling the gateway', async () => {
     renderSignUp(makeSession());
 
     fillForm('short-pass1');
-    await pressLast('Sign Up');
+    await pressLast('Đăng ký');
 
     expect(Alert.alert).toHaveBeenCalledWith(
-      'Signup failed',
-      'Password must be 12 to 128 characters.'
+      'Đăng ký thất bại',
+      'Mật khẩu phải từ 12 đến 128 ký tự.'
     );
     expect(gateway.callsTo('POST', '/auth/register')).toHaveLength(0);
   });
@@ -148,7 +151,7 @@ describe('SignUp screen', () => {
     renderSignUp(makeSession());
 
     fillForm('x'.repeat(129));
-    await pressLast('Sign Up');
+    await pressLast('Đăng ký');
 
     expect(Alert.alert).toHaveBeenCalledTimes(1);
     expect(gateway.callsTo('POST', '/auth/register')).toHaveLength(0);
@@ -159,7 +162,7 @@ describe('SignUp screen', () => {
 
     renderSignUp(session);
     fillForm(PASSWORD);
-    await pressLast('Sign Up');
+    await pressLast('Đăng ký');
 
     await waitFor(() => expect(session.getSnapshot().status).toBe('authenticated'));
     expect(gateway.callsTo('POST', '/auth/register')).toHaveLength(1);
@@ -174,14 +177,14 @@ describe('SignUp screen', () => {
 
     renderSignUp(makeSession());
     fillForm(PASSWORD);
-    await pressLast('Sign Up');
+    await pressLast('Đăng ký');
 
     await waitFor(() => expect(Alert.alert).toHaveBeenCalledTimes(1));
 
     const [title, message] = Alert.alert.mock.calls[0];
 
-    expect(title).toBe('Signup failed');
-    expect(message).toBe('Could not create the account. Check your details and try again.');
+    expect(title).toBe('Đăng ký thất bại');
+    expect(message).toBe('Không thể tạo tài khoản. Vui lòng kiểm tra lại thông tin và thử lại.');
     expect(message).not.toMatch(/exist|taken|already|registered/i);
   });
 });
@@ -226,13 +229,13 @@ describe('AuthenticatedUserProvider', () => {
 describe('describeAuthError', () => {
   it('maps rate limiting, network and server failures without leaking server text', () => {
     expect(describeAuthError({ retryAfterSeconds: 12, status: 429 })).toBe(
-      'Too many attempts. Try again in 12 seconds.'
+      'Thử lại quá nhiều lần. Vui lòng đợi 12 giây.'
     );
-    expect(describeAuthError({ code: 'NETWORK_ERROR' })).toMatch(/Cannot reach the server/);
-    expect(describeAuthError({ status: 503 })).toMatch(/temporarily unavailable/);
+    expect(describeAuthError({ code: 'NETWORK_ERROR' })).toMatch(/Không thể kết nối máy chủ/);
+    expect(describeAuthError({ status: 503 })).toMatch(/tạm thời gián đoạn/);
     expect(describeAuthError({ message: 'email not found', status: 401 })).toBe(
-      'Incorrect email or password.'
+      'Email hoặc mật khẩu không đúng.'
     );
-    expect(describeAuthError(new Error('boom'))).toBe('Something went wrong. Please try again.');
+    expect(describeAuthError(new Error('boom'))).toBe('Đã xảy ra lỗi. Vui lòng thử lại.');
   });
 });
