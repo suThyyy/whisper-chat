@@ -19,6 +19,7 @@ import {
 } from '../security';
 
 export const UNVERIFIED_TEXT = 'Không xác thực được tin nhắn';
+export const UNCONFIRMED_DEVICE_TEXT = 'Thiết bị chưa xác nhận';
 export const RECALLED_TEXT = 'Tin nhắn đã được thu hồi';
 export const ATTACHMENT_PLACEHOLDER_TEXT = 'Tệp đính kèm (chưa hỗ trợ hiển thị)';
 export const HISTORY_PAGE_SIZE = 50;
@@ -62,6 +63,14 @@ export const createMessageOpener = ({ getIdentity, keyDirectory, refreshRoster, 
   // Pinned keys first; on a miss refresh the chat roster once and retry. Network failures are
   // rethrown (the caller retries later) rather than shown as a verification failure.
   const withPinnedKeys = async (chatId, resolve) => {
+    if (typeof keyDirectory.load === 'function') {
+      try {
+        await keyDirectory.load();
+      } catch (error) {
+        return null;
+      }
+    }
+
     const first = resolve();
 
     if (first) {
@@ -97,7 +106,9 @@ export const createMessageOpener = ({ getIdentity, keyDirectory, refreshRoster, 
       return unverifiedItem({ createdAt, messageId: claimedId, seq });
     }
 
-    const roster = await withPinnedKeys(chatId, () => keyDirectory.rosterFor(parsed.recipients));
+    const roster = await withPinnedKeys(chatId, () =>
+      keyDirectory.rosterFor(parsed.recipients, { includePending: true })
+    );
 
     if (!roster) {
       return unverifiedItem({ createdAt, messageId: claimedId, seq });
@@ -142,6 +153,14 @@ export const createMessageOpener = ({ getIdentity, keyDirectory, refreshRoster, 
       return unverifiedItem({ createdAt, messageId: claimedId, seq });
     }
 
+    const unconfirmedDevice =
+      typeof keyDirectory.isPending === 'function' &&
+      keyDirectory.isPending({
+        deviceId: header.senderDeviceId,
+        keyVersion: header.senderKeyVersion,
+        userId: header.senderUserId,
+      });
+
     return {
       attachment,
       clientSentAt: header.clientSentAt,
@@ -149,11 +168,13 @@ export const createMessageOpener = ({ getIdentity, keyDirectory, refreshRoster, 
       expiresAt: header.expiresAt,
       messageId: header.messageId,
       senderDeviceId: header.senderDeviceId,
+      senderKeyVersion: header.senderKeyVersion,
       senderUserId: header.senderUserId,
       seq: seq || null,
       status: ITEM_STATUS.VERIFIED,
       text,
       type: header.type,
+      unconfirmedDevice,
     };
   };
 
@@ -180,7 +201,7 @@ export const createMessageOpener = ({ getIdentity, keyDirectory, refreshRoster, 
         : null;
 
     if (ref) {
-      await withPinnedKeys(chatId, () => keyDirectory.lookup(ref));
+      await withPinnedKeys(chatId, () => keyDirectory.lookup(ref, { includePending: true }));
     }
 
     try {
@@ -191,7 +212,7 @@ export const createMessageOpener = ({ getIdentity, keyDirectory, refreshRoster, 
         // author; such a recall changes nothing on screen.
         originalSenderUserId: originalSenderUserId || (ref ? ref.userId : null),
         resolveActorKey: (actor) => {
-          const entry = keyDirectory.lookup(actor);
+          const entry = keyDirectory.lookup(actor, { includePending: true });
 
           return entry ? entry.ed25519Public : null;
         },
@@ -434,6 +455,7 @@ export const toGiftedMessage = (item, { myUserId, nameOf } = {}) => {
     received: item.status === ITEM_STATUS.VERIFIED || item.status === ITEM_STATUS.SENT,
     sent: Boolean(item.seq),
     text: item.text || '',
+    unconfirmedDevice: Boolean(item.unconfirmedDevice),
     user,
   };
 };

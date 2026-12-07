@@ -5,7 +5,11 @@ import { Bubble } from 'react-native-gifted-chat';
 import { Text, View, Image, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 
 import { colors, spacing } from '../config/constants';
-import { RECALLED_TEXT, UNVERIFIED_TEXT } from '../services/chatTimeline';
+import {
+  RECALLED_TEXT,
+  UNVERIFIED_TEXT,
+  UNCONFIRMED_DEVICE_TEXT,
+} from '../services/chatTimeline';
 
 /*
  * Message bubble for the E2EE chat. A message that failed verification never shows anything
@@ -31,6 +35,18 @@ const ExpiryBadge = ({ expiresAt, light }) =>
   ) : null;
 
 ExpiryBadge.propTypes = { expiresAt: PropTypes.number, light: PropTypes.bool };
+
+const UnconfirmedDeviceBadge = ({ visible, light }) =>
+  visible ? (
+    <View style={styles.unconfirmedRow} testID="chat-bubble-unconfirmed-device">
+      <Ionicons name="alert-circle-outline" size={12} color={light ? '#FDE68A' : '#92400E'} />
+      <Text style={[styles.unconfirmedText, light && styles.unconfirmedLightText]}>
+        {UNCONFIRMED_DEVICE_TEXT}
+      </Text>
+    </View>
+  ) : null;
+
+UnconfirmedDeviceBadge.propTypes = { light: PropTypes.bool, visible: PropTypes.bool };
 
 const AttachmentBody = ({ message, state, onOpen }) => {
   const { attachment } = message;
@@ -133,14 +149,19 @@ const ChatMessageBubble = (props) => {
 
   const hasAttachment = Boolean(currentMessage && currentMessage.attachment);
   const hasExpiry = Boolean(currentMessage && typeof currentMessage.expiresAt === 'number');
+  const hasUnconfirmed = Boolean(currentMessage && currentMessage.unconfirmedDevice);
 
   return (
     <Bubble
       {...props}
       renderCustomView={
-        hasAttachment || hasExpiry
+        hasAttachment || hasExpiry || hasUnconfirmed
           ? () => (
               <View>
+                <UnconfirmedDeviceBadge
+                  light={Boolean(currentMessage.mine)}
+                  visible={hasUnconfirmed}
+                />
                 {hasAttachment && onOpenAttachment ? (
                   <AttachmentBody
                     message={currentMessage}
@@ -231,6 +252,21 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontStyle: 'italic',
   },
+  unconfirmedLightText: {
+    color: '#FEF3C7',
+  },
+  unconfirmedRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    paddingHorizontal: 10,
+    paddingTop: 4,
+  },
+  unconfirmedText: {
+    color: '#92400E',
+    fontSize: 11,
+    fontWeight: '600',
+    marginLeft: 3,
+  },
   unverified: {
     backgroundColor: '#FFF1F2',
     borderColor: colors.red,
@@ -255,6 +291,7 @@ ChatMessageBubble.propTypes = {
     mine: PropTypes.bool,
     recalled: PropTypes.bool,
     text: PropTypes.string,
+    unconfirmedDevice: PropTypes.bool,
     unverified: PropTypes.bool,
   }),
   onOpenAttachment: PropTypes.func,

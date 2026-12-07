@@ -2,10 +2,9 @@ jest.mock('@react-native-async-storage/async-storage', () =>
   // eslint-disable-next-line global-require
   require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 );
-jest.mock('firebase/firestore', () => ({}));
-jest.mock('../../src/config/firebase', () => ({ auth: { currentUser: null }, database: {} }));
 
 const helpers = require('../security/e2ee-helpers');
+const { signDeviceBundle } = require('../../src/platform/security/authSigning');
 const { createL2ChatRuntime } = require('../../src/realtime/l2ChatRuntime');
 const { ITEM_STATUS } = require('../../src/services/chatTimeline');
 const { buildAttachmentEnvelope } = require('../../src/services/chatMessageService');
@@ -390,9 +389,19 @@ describe('safety number and key change banner', () => {
     const watcher = await watch(ctx.b.runtime);
     await watcher.handle.getSafetyInfo();
     const evil = helpers.makeGroup(2, 1).devices[0];
+    const signedEvil = signDeviceBundle({
+      deviceId: ctx.alice.deviceId,
+      keyVersion: ctx.alice.keyVersion,
+      keys: evil.keys,
+    });
     ctx.gateway.state.rosterDevices = ctx.gateway.state.rosterDevices.map((device) =>
       device.userId === ctx.alice.userId
-        ? { ...device, ed25519Public: evil.bundle.ed25519Public, x25519Public: evil.bundle.x25519Public }
+        ? {
+            ...device,
+            bundleSignature: signedEvil.bundleSignature,
+            ed25519Public: signedEvil.ed25519Public,
+            x25519Public: signedEvil.x25519Public,
+          }
         : device
     );
 

@@ -12,16 +12,30 @@
  * Plan section 5 binds the server attachmentId into the file AAD, but the server only issues that
  * id after it has the ciphertext hash, so the AAD uses attachmentId = messageId instead.
  */
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+import { gcmOpen, gcmSeal } from '../security/primitives';
 import { checkFile, IMAGE_MIME, extensionOf, contentMatchesMime } from './fileCheck';
 import {
   utf8Decode,
+  utf8Encode,
   decryptFile,
   encryptFile,
+  toBase64Url,
+  fromBase64Url,
+  canonicalBytes,
   computeBlobHash,
   secureRandomBytes,
   E2EEVerificationError,
   makeAttachmentPlaintext,
 } from '../security';
+
+export const PENDING_UPLOAD_PREFIX = 'wc:pending-upload:v1';
+export const PENDING_UPLOAD_SCHEMA = 'wc-pending-upload-v1';
+const PENDING_UPLOAD_AAD_DOMAIN = 'whisperchat/pending-upload/v1';
+const RECORD_KEY_BYTES = 32;
+const RECORD_NONCE_BYTES = 12;
+const RECORD_TAG_BYTES = 16;
 
 export const MAX_ATTACHMENTS_PER_MESSAGE = 1;
 export const IMAGE_REENCODE_OPTIONS = Object.freeze({ base64: false, compress: 0.85, format: 'jpeg' });
@@ -124,6 +138,7 @@ export const createCacheStore = () => {
   const { File, Paths } = require('expo-file-system');
 
   return {
+    read: async (uri) => new File(uri).bytes(),
     remove: async (uri) => {
       const file = new File(uri);
 
@@ -182,6 +197,412 @@ export const prepareDocumentAsset = async (asset, deps = {}) => {
   };
 };
 
+const encodeKeyPart = (value) => encodeURIComponent(String(value));
+
+const pendingUploadNamespace = (context) =>
+  `${PENDING_UPLOAD_PREFIX}:${encodeKeyPart(context.uid)}:${encodeKeyPart(context.deviceId)}:`;
+
+const pendingUploadKey = (context, chatId, messageId) =>
+  `${pendingUploadNamespace(context)}${encodeKeyPart(chatId)}:${encodeKeyPart(messageId)}`;
+
+const decodePendingUploadKey = (key, context) => {
+  const remainder = key.slice(pendingUploadNamespace(context).length).split(':');
+
+  if (remainder.length !== 2) {
+    throw makeError('PENDING_UPLOAD_INTEGRITY_FAILED', 'Pending upload record is malformed');
+  }
+
+  return {
+    chatId: decodeURIComponent(remainder[0]),
+    messageId: decodeURIComponent(remainder[1]),
+  };
+};
+
+const buildPendingAad = ({ uid, deviceId, chatId, messageId }) =>
+  canonicalBytes({
+    chatId,
+    deviceId,
+    domain: PENDING_UPLOAD_AAD_DOMAIN,
+    messageId,
+    schema: PENDING_UPLOAD_SCHEMA,
+    uid,
+  });
+
+/**
+ * Persists encrypted attachment upload state at rest:
+ * - Metadata (fileKey, filename, mime, size, reservation) is sealed with AES-256-GCM.
+ * - File bytes on disk are ALWAYS WCFILE1 ciphertext (.enc), never plaintext.
+ */
+export const createPendingUploadStore = ({
+  getDeviceContext,
+  getRecordKey,
+  storage = AsyncStorage,
+  blobStore,
+  now = () => Date.now(),
+} = {}) => {
+  let resolvedBlobStore = blobStore || null;
+  const memoryBlobs = new Map();
+  let writeChain = Promise.resolve();
+
+  const getBlobStore = () => {
+    if (!resolvedBlobStore) {
+      resolvedBlobStore = createCacheStore();
+    }
+
+    return resolvedBlobStore;
+  };
+
+  const runWrite = (task) => {
+    const next = writeChain.then(task, task);
+    writeChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+
+    return next;
+  };
+
+  const getContext = async () => {
+    const context = await getDeviceContext();
+
+    if (!context || !context.uid || !context.deviceId) {
+      throw makeError('OUTBOX_CONTEXT_MISSING', 'Pending upload requires uid and deviceId');
+    }
+
+    return { deviceId: String(context.deviceId), uid: String(context.uid) };
+  };
+
+  const loadKey = async () => {
+    const key = await getRecordKey();
+
+    if (!(key instanceof Uint8Array) || key.length !== RECORD_KEY_BYTES) {
+      throw makeError('OUTBOX_KEY_UNAVAILABLE', 'Pending upload key is unavailable');
+    }
+
+    return key;
+  };
+
+  const seal = async (binding, payloadText) => {
+    const key = await loadKey();
+    const nonce = secureRandomBytes(RECORD_NONCE_BYTES);
+    const { ciphertext, tag } = gcmSeal(
+      key,
+      nonce,
+      utf8Encode(payloadText),
+      buildPendingAad(binding)
+    );
+
+    return {
+      alg: 'AES-256-GCM',
+      ciphertext: toBase64Url(ciphertext),
+      nonce: toBase64Url(nonce),
+      tag: toBase64Url(tag),
+      v: 1,
+    };
+  };
+
+  const open = async (binding, sealed) => {
+    const key = await loadKey();
+
+    if (
+      !sealed ||
+      typeof sealed !== 'object' ||
+      sealed.v !== 1 ||
+      sealed.alg !== 'AES-256-GCM' ||
+      typeof sealed.nonce !== 'string' ||
+      typeof sealed.ciphertext !== 'string' ||
+      typeof sealed.tag !== 'string'
+    ) {
+      throw makeError('PENDING_UPLOAD_INTEGRITY_FAILED', 'Pending upload failed verification');
+    }
+
+    try {
+      const plaintext = gcmOpen(
+        key,
+        fromBase64Url(sealed.nonce, RECORD_NONCE_BYTES),
+        fromBase64Url(sealed.ciphertext),
+        fromBase64Url(sealed.tag, RECORD_TAG_BYTES),
+        buildPendingAad(binding)
+      );
+
+      return utf8Decode(plaintext);
+    } catch (error) {
+      throw makeError('PENDING_UPLOAD_INTEGRITY_FAILED', 'Pending upload failed verification');
+    }
+  };
+
+  const readRecord = async (key, binding) => {
+    const raw = await storage.getItem(key);
+
+    if (raw === null || raw === undefined) {
+      return null;
+    }
+
+    let sealed;
+
+    try {
+      sealed = JSON.parse(raw);
+    } catch (error) {
+      throw makeError('PENDING_UPLOAD_INTEGRITY_FAILED', 'Pending upload failed verification');
+    }
+
+    const text = await open(binding, sealed);
+    let record;
+
+    try {
+      record = JSON.parse(text);
+    } catch (error) {
+      throw makeError('PENDING_UPLOAD_INTEGRITY_FAILED', 'Pending upload failed verification');
+    }
+
+    if (
+      !record ||
+      record.schema !== PENDING_UPLOAD_SCHEMA ||
+      record.uid !== binding.uid ||
+      record.deviceId !== binding.deviceId ||
+      record.chatId !== binding.chatId ||
+      record.messageId !== binding.messageId
+    ) {
+      throw makeError('PENDING_UPLOAD_INTEGRITY_FAILED', 'Pending upload failed verification');
+    }
+
+    return record;
+  };
+
+  const writeRecord = async (key, record) => {
+    const sealed = await seal(record, JSON.stringify(record));
+    await storage.setItem(key, JSON.stringify(sealed));
+  };
+
+  const save = async ({
+    chatId,
+    messageId,
+    blob,
+    encrypted,
+    checked,
+    clientSentAt,
+    expiresAt = null,
+    reservation = null,
+    uploaded = false,
+    status = 'pending',
+  }) => {
+    const context = await getContext();
+    const store = getBlobStore();
+    const written = await store.write(blob, 'enc');
+    memoryBlobs.set(written.uri, blob.slice());
+
+    const timestamp = now();
+    const record = {
+      blobSize: encrypted.blobSize,
+      blobUri: written.uri,
+      chatId,
+      ciphertextHash: encrypted.ciphertextHash,
+      clientSentAt,
+      createdAt: timestamp,
+      deviceId: context.deviceId,
+      expiresAt,
+      fileKey: encrypted.fileKey,
+      filename: checked.filename,
+      messageId,
+      mime: checked.mime,
+      reservation,
+      schema: PENDING_UPLOAD_SCHEMA,
+      size: checked.size,
+      status,
+      uid: context.uid,
+      updatedAt: timestamp,
+      uploaded,
+    };
+
+    await runWrite(() => writeRecord(pendingUploadKey(context, chatId, messageId), record));
+
+    return record;
+  };
+
+  const update = async ({ chatId, messageId, patch }) => {
+    const context = await getContext();
+    const key = pendingUploadKey(context, chatId, messageId);
+    const binding = { ...context, chatId, messageId };
+
+    return runWrite(async () => {
+      const current = await readRecord(key, binding);
+
+      if (!current) {
+        return null;
+      }
+
+      const next = { ...current, ...patch, updatedAt: now() };
+      await writeRecord(key, next);
+
+      return next;
+    });
+  };
+
+  const get = async ({ chatId, messageId }) => {
+    const context = await getContext();
+
+    return readRecord(pendingUploadKey(context, chatId, messageId), {
+      ...context,
+      chatId,
+      messageId,
+    });
+  };
+
+  const loadBlob = async (record) => {
+    const store = getBlobStore();
+    let blob = null;
+
+    if (typeof store.read === 'function') {
+      blob = await store.read(record.blobUri);
+    } else if (memoryBlobs.has(record.blobUri)) {
+      blob = memoryBlobs.get(record.blobUri);
+    } else {
+      blob = await defaultReadBytes(record.blobUri);
+    }
+
+    if (!(blob instanceof Uint8Array) || computeBlobHash(blob) !== record.ciphertextHash) {
+      throw makeError('PENDING_UPLOAD_INTEGRITY_FAILED', 'Encrypted upload blob failed verification');
+    }
+
+    return blob;
+  };
+
+  const list = async ({ chatId } = {}) => {
+    const context = await getContext();
+    const namespace = pendingUploadNamespace(context);
+    const prefix = chatId ? `${namespace}${encodeKeyPart(chatId)}:` : namespace;
+    const keys = (await storage.getAllKeys()).filter((key) => key.startsWith(prefix));
+    const records = await Promise.all(
+      keys.map((key) => readRecord(key, { ...context, ...decodePendingUploadKey(key, context) }))
+    );
+
+    return records.filter(Boolean).sort((left, right) => right.createdAt - left.createdAt);
+  };
+
+  const remove = async ({ chatId, messageId }) => {
+    const context = await getContext();
+    const key = pendingUploadKey(context, chatId, messageId);
+    const binding = { ...context, chatId, messageId };
+
+    return runWrite(async () => {
+      const existing = await readRecord(key, binding).catch(() => null);
+      await storage.removeItem(key);
+
+      if (existing && existing.blobUri) {
+        memoryBlobs.delete(existing.blobUri);
+        await getBlobStore()
+          .remove(existing.blobUri)
+          .catch(() => {});
+      }
+    });
+  };
+
+  return { get, list, loadBlob, remove, save, update };
+};
+
+/**
+ * Reserve + upload an already-encrypted WCFILE1 blob idempotently.
+ * Reuses a valid `reservation` when present and treats 409 UPLOAD_ALREADY_USED for a saved
+ * reservation as completed upload so lost PUT responses recover cleanly.
+ */
+export const uploadEncryptedAttachment = async ({
+  filesApi,
+  chatId,
+  messageId,
+  blob,
+  blobSize,
+  ciphertextHash,
+  fileKey,
+  filename,
+  mime,
+  size,
+  reservation: existingReservation = null,
+  uploaded: alreadyUploaded = false,
+  onReserve,
+  onUploaded,
+  now = () => Date.now(),
+}) => {
+  let activeReservation =
+    existingReservation &&
+    existingReservation.uploadId &&
+    existingReservation.attachmentId &&
+    (!existingReservation.expiresAt || existingReservation.expiresAt > now())
+      ? existingReservation
+      : null;
+
+  if (!activeReservation) {
+    const reservationResponse = await filesApi.reserveUpload({
+      chatId,
+      ciphertextBytes: blobSize,
+      ciphertextSha256: ciphertextHash,
+      messageId,
+    });
+    const reserved = reservationResponse && reservationResponse.data;
+
+    if (!reserved || !reserved.uploadId || !reserved.attachmentId) {
+      throw makeError('UPLOAD_FAILED', 'Upload reservation was not accepted');
+    }
+
+    activeReservation = {
+      attachmentId: reserved.attachmentId,
+      expiresAt: typeof reserved.expiresAt === 'number' ? reserved.expiresAt : null,
+      uploadId: reserved.uploadId,
+    };
+
+    if (typeof onReserve === 'function') {
+      await onReserve(activeReservation);
+    }
+  }
+
+  if (!alreadyUploaded) {
+    let uploadSucceeded = false;
+
+    try {
+      const uploaded = await filesApi.uploadCiphertext({
+        bytes: blob,
+        uploadId: activeReservation.uploadId,
+      });
+      const object = uploaded && uploaded.data;
+
+      if (
+        !object ||
+        object.attachmentId !== activeReservation.attachmentId ||
+        object.ciphertextSha256 !== ciphertextHash ||
+        object.ciphertextBytes !== blobSize
+      ) {
+        throw makeError('UPLOAD_FAILED', 'Upload receipt does not match');
+      }
+
+      uploadSucceeded = true;
+    } catch (error) {
+      if (
+        error &&
+        error.status === 409 &&
+        error.code === 'UPLOAD_ALREADY_USED' &&
+        existingReservation &&
+        existingReservation.uploadId === activeReservation.uploadId
+      ) {
+        uploadSucceeded = true;
+      } else {
+        throw error;
+      }
+    }
+
+    if (uploadSucceeded && typeof onUploaded === 'function') {
+      await onUploaded();
+    }
+  }
+
+  return makeAttachmentPlaintext({
+    attachmentId: activeReservation.attachmentId,
+    ciphertextHash,
+    fileKey,
+    filename,
+    mime,
+    size,
+  });
+};
+
 /**
  * Check, encrypt and upload one file. Returns the descriptor for the encrypted payload.
  * @param {{filesApi, chatId, messageId, file:{bytes, filename, declaredMime}}} p
@@ -189,38 +610,16 @@ export const prepareDocumentAsset = async (asset, deps = {}) => {
 export const uploadAttachment = async ({ filesApi, chatId, messageId, file }) => {
   const checked = checkFile(file);
   const encrypted = encryptFile(file.bytes, { attachmentId: messageId, chatId, messageId });
-  const reservation = await filesApi.reserveUpload({
+
+  return uploadEncryptedAttachment({
+    blob: encrypted.blob,
+    blobSize: encrypted.blobSize,
     chatId,
-    ciphertextBytes: encrypted.blobSize,
-    ciphertextSha256: encrypted.ciphertextHash,
-    messageId,
-  });
-  const reserved = reservation && reservation.data;
-
-  if (!reserved || !reserved.uploadId || !reserved.attachmentId) {
-    throw makeError('UPLOAD_FAILED', 'Upload reservation was not accepted');
-  }
-
-  const uploaded = await filesApi.uploadCiphertext({
-    bytes: encrypted.blob,
-    uploadId: reserved.uploadId,
-  });
-  const object = uploaded && uploaded.data;
-
-  if (
-    !object ||
-    object.attachmentId !== reserved.attachmentId ||
-    object.ciphertextSha256 !== encrypted.ciphertextHash ||
-    object.ciphertextBytes !== encrypted.blobSize
-  ) {
-    throw makeError('UPLOAD_FAILED', 'Upload receipt does not match');
-  }
-
-  return makeAttachmentPlaintext({
-    attachmentId: reserved.attachmentId,
     ciphertextHash: encrypted.ciphertextHash,
     fileKey: encrypted.fileKey,
     filename: checked.filename,
+    filesApi,
+    messageId,
     mime: checked.mime,
     size: checked.size,
   });

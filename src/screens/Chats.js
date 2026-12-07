@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
+import React, { useRef, useState, useEffect, useContext, useCallback } from 'react';
 import {
   Text,
   View,
@@ -16,6 +16,7 @@ import { chatDisplayName } from '../services/l2Chats';
 import { getL2ChatRuntime } from '../realtime/l2ChatRuntime';
 import { colors, layout, spacing } from '../config/constants';
 import { hasL2Session, subscribeL2Session } from '../services/l2Session';
+import { UnreadMessagesContext } from '../contexts/UnreadMessagesContext';
 
 /*
  * Chat list from GET /chats (ChatPage) through the Lát 2 chats adapter (src/services/l2Chats.js).
@@ -47,6 +48,7 @@ const mergeChats = (current, incoming) => {
 
 const Chats = () => {
   const navigation = useNavigation();
+  const { unreadByChat } = useContext(UnreadMessagesContext);
   const [sessionReady, setSessionReady] = useState(hasL2Session());
   const [chats, setChats] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -115,7 +117,12 @@ const Chats = () => {
   }, [loadFirstPage]);
 
   const handleChatPress = useCallback(
-    (chat) => navigation.navigate('Chat', { chatName: chatDisplayName(chat), id: chat.id }),
+    (chat) =>
+      navigation.navigate('Chat', {
+        chatName: chatDisplayName(chat),
+        chatType: chat.type,
+        id: chat.id,
+      }),
     [navigation]
   );
 
@@ -125,13 +132,14 @@ const Chats = () => {
     ({ item }) => (
       <ContactRow
         name={chatDisplayName(item)}
+        newMessageCount={(unreadByChat && unreadByChat[item.id]) || 0}
         subtitle={item.type === 'group' ? 'Nhóm · mã hóa đầu-cuối' : 'Mã hóa đầu-cuối'}
         subtitle2={formatDate(item.createdAt)}
         onPress={() => handleChatPress(item)}
         showForwardIcon={false}
       />
     ),
-    [handleChatPress]
+    [handleChatPress, unreadByChat]
   );
 
   const renderEmpty = useCallback(
