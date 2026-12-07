@@ -124,6 +124,7 @@ Ngoài việc chưa có Forward Secrecy / Post-Compromise Security, phiên bản
 7. **Chưa có 2FA/TOTP/CAPTCHA và hạ tầng còn ở quy mô demo LAN:**
    - Hệ thống không khóa vĩnh viễn tài khoản sau nhiều lần đăng nhập sai (để tránh tấn công DoS khóa tài khoản người khác), mà áp dụng rate limit bền vững trên PostgreSQL kèm độ trễ lũy tiến; cơ chế duyệt thiết bị mới bằng thiết bị tin cậy đóng vai trò lớp xác thực thứ hai.
    - Triển khai hiện tại chạy một instance gateway trên mạng LAN bằng Docker Compose với CA nội bộ cho môi trường demo, chưa có cân bằng tải (HA), sao lưu phân tán đa vùng, hay kiểm toán mật mã độc lập.
+8. **Người bị kick rồi vào lại:** máy thực hiện việc kick luôn hỏi xác nhận lại. Máy khác trong nhóm chỉ hỏi lại nếu đã tải danh sách thành viên trong lúc người đó vắng mặt; nếu không, người đó vẫn được coi là thành viên đã xác nhận.
 
 ---
 
