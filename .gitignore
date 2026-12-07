@@ -28,7 +28,7 @@ infra/secrets/
 .metro-health-check*
 
 android/
-media/
+/media/
 
 # Firebase Android config (FCM), kept out of the repo
 google-services.json

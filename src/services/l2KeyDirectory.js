@@ -1018,7 +1018,21 @@ export const createKeyDirectory = ({
     return [...pendingPins.values()].filter((entry) => wanted.has(entry.userId));
   };
 
-  const isPending = (ref) => !corrupted && Boolean(ref && pendingPins.has(refKey(ref)));
+  const pendingMemberDevice = (ref) => {
+    const key = refKey(ref);
+
+    return [...pendingMembers.values()]
+      .flatMap((members) => [...members.values()])
+      .flatMap((member) => member.devices.map((device) => ({ ...device, userId: member.userId })))
+      .find((device) => refKey(device) === key);
+  };
+
+  const isPending = (ref) =>
+    !corrupted &&
+    Boolean(
+      ref &&
+        (pendingPins.has(refKey(ref)) || (!pins.has(refKey(ref)) && pendingMemberDevice(ref)))
+    );
 
   const markVerified = async (userId, devices) => {
     await load();
@@ -1072,7 +1086,8 @@ export const createKeyDirectory = ({
     }
 
     if (includePending) {
-      const pending = pendingPins.get(key);
+      // Accepted members already address unconfirmed ones; reading their messages needs those keys.
+      const pending = pendingPins.get(key) || pendingMemberDevice(ref);
 
       return pending ? normalizePinEntry(pending) : null;
     }

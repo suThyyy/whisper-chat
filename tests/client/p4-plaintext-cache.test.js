@@ -1,5 +1,7 @@
 import { sweepPlaintextCache } from '../../src/services/attachmentService';
 
+jest.mock('@react-native-async-storage/async-storage', () => ({ getItem: jest.fn(), setItem: jest.fn() }));
+
 const run = (options) => {
   const names = [
     'ImagePicker',
