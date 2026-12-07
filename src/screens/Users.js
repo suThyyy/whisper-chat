@@ -5,7 +5,6 @@ import {
   Text,
   View,
   FlatList,
-  TextInput,
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
@@ -13,6 +12,7 @@ import {
 
 import Cell from '../components/Cell';
 import { l2Session } from '../services/l2Session';
+import AppTextInput from '../components/AppTextInput';
 import { colors, layout, spacing } from '../config/constants';
 import { friendsApi, ACTION_FAILED_MESSAGE } from '../api/friendsApi';
 
@@ -200,7 +200,7 @@ const Users = () => {
       />
 
       <View style={styles.searchRow}>
-        <TextInput
+        <AppTextInput
           autoCapitalize="none"
           autoCorrect={false}
           onChangeText={setQuery}

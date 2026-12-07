@@ -52,6 +52,17 @@ services:
       - ./infra/secrets/server.key:/etc/caddy/secrets/server.key:ro
     networks: [backend]
 
+  migrate:
+    build:
+      context: server
+    profiles: ["migrate"]
+    env_file: [server/.env]
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["sh", "-c", "DATABASE_URL=\"$${MIGRATION_DATABASE_URL:-$$DATABASE_URL}\" exec npm run migrate"]
+    networks: [backend]
+
 networks:
   backend:
     internal: false

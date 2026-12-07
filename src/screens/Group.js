@@ -8,7 +8,6 @@ import {
   Modal,
   FlatList,
   Pressable,
-  TextInput,
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
@@ -16,6 +15,7 @@ import {
 
 import { groupsApi } from '../api/groupsApi';
 import ContactRow from '../components/ContactRow';
+import AppTextInput from '../components/AppTextInput';
 import { colors, layout, spacing } from '../config/constants';
 import { friendsApi, ACTION_FAILED_MESSAGE } from '../api/friendsApi';
 
@@ -179,7 +179,7 @@ const Group = () => {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalView}>
             <Text style={styles.modalText}>Nhập tên nhóm</Text>
-            <TextInput
+            <AppTextInput
               style={styles.input}
               onChangeText={setGroupName}
               value={groupName}

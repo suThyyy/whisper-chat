@@ -1,15 +1,18 @@
 import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import React, { useMemo, useState, useEffect, useContext, useCallback } from 'react';
 import { Text, View, ScrollView, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 
+import Avatar from '../components/Avatar';
 import { groupsApi } from '../api/groupsApi';
 import { usePresence } from '../realtime/presenceStore';
 import { colors, layout, spacing } from '../config/constants';
 import { friendsApi, ACTION_FAILED_MESSAGE } from '../api/friendsApi';
+import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
 
 const Friends = () => {
   const navigation = useNavigation();
+  const { avatarVersion = 0 } = useContext(AuthenticatedUserContext);
   const [friends, setFriends] = useState([]);
   const [incomingRequests, setIncomingRequests] = useState([]);
   const [outgoingRequests, setOutgoingRequests] = useState([]);
@@ -247,6 +250,13 @@ const Friends = () => {
 
     return (
       <View key={friend.id} style={styles.row}>
+        <Avatar
+          displayName={friend.displayName}
+          refreshKey={avatarVersion}
+          size={44}
+          style={styles.friendAvatar}
+          userId={friend.id}
+        />
         <TouchableOpacity
           accessibilityLabel={`Nhắn tin với ${friend.displayName}`}
           accessibilityRole="button"
@@ -392,6 +402,9 @@ const styles = StyleSheet.create({
     fontSize: 14,
     marginBottom: spacing.xs,
     marginHorizontal: layout.pageInset,
+  },
+  friendAvatar: {
+    marginRight: spacing.sm,
   },
   loading: {
     marginTop: spacing.lg,

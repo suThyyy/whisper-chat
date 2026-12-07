@@ -1,13 +1,13 @@
 import 'react-native-get-random-values';
 import { registerRootComponent } from 'expo';
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useContext } from 'react';
 import { MenuProvider } from 'react-native-popup-menu';
 import { usePreventScreenCapture } from 'expo-screen-capture';
 import { NavigationContainer } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
-import { View, StyleSheet, ActivityIndicator } from 'react-native';
+import React, { useRef, useState, useEffect, useContext } from 'react';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { Text, View, Appearance, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 
 import Chat from './screens/Chat';
 import Help from './screens/Help';
@@ -27,7 +27,9 @@ import ChatInfo from './screens/ChatInfo';
 import { colors } from './config/constants';
 import ChatMenu from './components/ChatMenu';
 import LockScreen from './screens/LockScreen';
+import { devicesApi } from './api/devicesApi';
 import ChatHeader from './components/ChatHeader';
+import { AUTH_STATUS } from './platform/security/authSession';
 import { configureNotifications } from './services/notificationService';
 import { BiometricLockContext, BiometricLockProvider } from './contexts/BiometricLockContext';
 import { UnreadMessagesContext, UnreadMessagesProvider } from './contexts/UnreadMessagesContext';
@@ -35,6 +37,14 @@ import {
   AuthenticatedUserContext,
   AuthenticatedUserProvider,
 } from './contexts/AuthenticatedUserContext';
+import {
+  INTEGRITY_WARNINGS,
+  checkDeviceIntegrity,
+  reportIntegrityFindings,
+} from './platform/integrity';
+
+// The UI only has a light palette; without this, system dark mode recolors native widgets.
+Appearance.setColorScheme('light');
 
 const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -118,8 +128,44 @@ const PrivacyCover = () => (
 );
 
 const RootNavigator = () => {
-  const { user } = useContext(AuthenticatedUserContext);
+  const { sessionId, status, user } = useContext(AuthenticatedUserContext);
   const { covered, locked } = useContext(BiometricLockContext);
+  const [integrityKinds, setIntegrityKinds] = useState([]);
+  const [dismissedBanner, setDismissedBanner] = useState(false);
+  const reportedSessionRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+
+    checkDeviceIntegrity()
+      .then((result) => {
+        if (active && result && Array.isArray(result.kinds)) {
+          setIntegrityKinds(result.kinds);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (status !== AUTH_STATUS.AUTHENTICATED) {
+      reportedSessionRef.current = null;
+      return;
+    }
+
+    const reportKey = sessionId || 'authenticated';
+
+    if (integrityKinds.length > 0 && reportedSessionRef.current !== reportKey) {
+      reportedSessionRef.current = reportKey;
+      reportIntegrityFindings({
+        kinds: integrityKinds,
+        reportEvent: devicesApi.reportSecurityEvent,
+      });
+    }
+  }, [integrityKinds, sessionId, status]);
 
   if (typeof user === 'undefined') {
     return (
@@ -137,6 +183,25 @@ const RootNavigator = () => {
 
   return (
     <View style={styles.root}>
+      {integrityKinds.length > 0 && !dismissedBanner ? (
+        <View
+          accessibilityRole="alert"
+          style={styles.integrityBanner}
+          testID="integrity-warning-banner"
+        >
+          <Ionicons name="warning-outline" size={18} color="#92400E" />
+          <Text style={styles.integrityText}>
+            {integrityKinds.map((kind) => INTEGRITY_WARNINGS[kind]).filter(Boolean).join(' ')}
+          </Text>
+          <TouchableOpacity
+            accessibilityLabel="Đóng cảnh báo bảo mật"
+            accessibilityRole="button"
+            onPress={() => setDismissedBanner(true)}
+          >
+            <Ionicons name="close" size={18} color="#92400E" />
+          </TouchableOpacity>
+        </View>
+      ) : null}
       <NavigationContainer>{content}</NavigationContainer>
       {user && covered ? <PrivacyCover /> : null}
     </View>
@@ -177,6 +242,21 @@ const App = () => {
 };
 
 const styles = StyleSheet.create({
+  integrityBanner: {
+    alignItems: 'center',
+    backgroundColor: '#FEF3C7',
+    borderBottomColor: '#FCD34D',
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  integrityText: {
+    color: '#92400E',
+    flex: 1,
+    fontSize: 12,
+    marginHorizontal: 8,
+  },
   loading: {
     alignItems: 'center',
     flex: 1,
@@ -198,4 +278,5 @@ const styles = StyleSheet.create({
   },
 });
 
+export { RootNavigator };
 export default registerRootComponent(App);
