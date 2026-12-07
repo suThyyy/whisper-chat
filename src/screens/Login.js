@@ -6,7 +6,6 @@ import {
   View,
   Image,
   Alert,
-  Platform,
   StatusBar,
   ScrollView,
   StyleSheet,
@@ -64,7 +63,7 @@ export default function Login({ navigation }) {
       <View style={styles.whiteSheet}>
         <SafeAreaView edges={['bottom']} style={styles.form}>
           <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            behavior="padding"
             style={styles.keyboardView}
           >
             <ScrollView

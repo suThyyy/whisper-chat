@@ -104,7 +104,10 @@ describe('Avatar image preparation & profileApi', () => {
             actions.push({ rect, type: 'crop' });
             return ctx;
           },
+          // Real size of the file; the picker below still reports the uncropped photo.
           renderAsync: async () => ({
+            height: 900,
+            width: 1000,
             saveAsync: async (options) => {
               actions.push({ options, type: 'save' });
               return { uri: 'file:///cache/reencoded.jpg' };
@@ -130,7 +133,8 @@ describe('Avatar image preparation & profileApi', () => {
 
     expect(actions).toEqual([
       { type: 'manipulate', uri: 'file:///camera/photo.jpg' },
-      { rect: { height: 900, originX: 150, originY: 0, width: 900 }, type: 'crop' },
+      { type: 'manipulate', uri: 'file:///camera/photo.jpg' },
+      { rect: { height: 900, originX: 50, originY: 0, width: 900 }, type: 'crop' },
       { size: { height: 512, width: 512 }, type: 'resize' },
       { options: { base64: false, compress: 0.85, format: 'jpeg' }, type: 'save' },
     ]);

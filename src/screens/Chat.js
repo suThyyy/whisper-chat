@@ -164,6 +164,9 @@ function Chat({ route }) {
   const [memberNames, setMemberNames] = useState({});
   const [busy, setBusy] = useState(false);
   const handleRef = useRef(null);
+  const pendingMemberKey = ((view.keyAlert && view.keyAlert.pendingMembers) || [])
+    .map((member) => member.userId)
+    .join();
 
   useEffect(() => subscribeL2Session(({ ready }) => setSessionReady(ready)), []);
 
@@ -214,7 +217,7 @@ function Chat({ route }) {
     return () => {
       active = false;
     };
-  }, [chatId, myUserId, sessionReady]);
+  }, [chatId, myUserId, pendingMemberKey, sessionReady]);
 
   const resolvedMemberNames = useMemo(() => {
     const map = { ...memberNames };
@@ -335,6 +338,8 @@ function Chat({ route }) {
   const sendingCount = view.items.filter((item) => item.status === ITEM_STATUS.SENDING).length;
   const expiryOption = EXPIRY_OPTIONS[expiryIndex];
 
+  const [draft, setDraft] = useState('');
+
   const sendText = useCallback(
     async (text) => {
       const handle = handleRef.current;
@@ -346,6 +351,7 @@ function Chat({ route }) {
       try {
         await handle.sendText(text, { ttlMs: expiryOption.ttlMs });
       } catch (error) {
+        setDraft((current) => current || text);
         Alert.alert('Chưa gửi được', sendErrorText(error));
       }
     },
@@ -889,6 +895,8 @@ function Chat({ route }) {
         infiniteScroll
         onLongPress={handleMessageLongPress}
         messagesContainerStyle={styles.messagesContainer}
+        text={draft}
+        onInputTextChanged={setDraft}
         placeholder="Nhập tin nhắn..."
         placeholderTextColor={colors.placeholder}
         dateFormat="DD/MM/YYYY"
