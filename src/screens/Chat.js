@@ -162,6 +162,7 @@ function Chat({ route }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [safety, setSafety] = useState({ error: null, info: null, loading: false, visible: false });
   const [memberNames, setMemberNames] = useState({});
+  const [isGroup, setIsGroup] = useState(false);
   const [busy, setBusy] = useState(false);
   const handleRef = useRef(null);
   const pendingMemberKey = ((view.keyAlert && view.keyAlert.pendingMembers) || [])
@@ -179,10 +180,14 @@ function Chat({ route }) {
 
     const loadNames = async () => {
       const nextNames = myUserId ? { [myUserId]: 'Bạn' } : {};
+      let group = false;
 
       try {
         const res = await groupsApi.listGroupMembers({ chatId });
         const members = (res && res.data && res.data.members) || (res && res.members) || [];
+
+        // The server answers 404 here for direct chats.
+        group = true;
 
         members.forEach((member) => {
           if (member && member.userId) {
@@ -209,6 +214,7 @@ function Chat({ route }) {
 
       if (active) {
         setMemberNames(nextNames);
+        setIsGroup(group);
       }
     };
 
@@ -291,14 +297,17 @@ function Chat({ route }) {
   const messages = useMemo(
     () =>
       view.items.map((item) => {
-        const message = toGiftedMessage(item, { myUserId });
+        const message = toGiftedMessage(item, {
+          myUserId,
+          nameOf: isGroup ? (userId) => memberNames[userId] || 'Thành viên cũ' : undefined,
+        });
 
         // GiftedChat re-renders a bubble only when its message object changes.
         return message.attachment
           ? { ...message, attachmentState: attachmentStates[item.messageId] }
           : message;
       }),
-    [attachmentStates, myUserId, view.items]
+    [attachmentStates, isGroup, memberNames, myUserId, view.items]
   );
 
   // Forget decrypted-file UI state for messages that left the timeline (recall/expiry/clear).

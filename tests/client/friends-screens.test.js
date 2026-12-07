@@ -39,6 +39,10 @@ jest.mock('../../src/services/l2Session', () => ({
   },
 }));
 
+jest.mock('../../src/realtime/l2ChatRuntime', () => ({
+  getL2ChatRuntime: () => ({ forgetMember: jest.fn() }),
+}));
+
 jest.mock('../../src/services/l2Chats', () => ({
   resolveChatsAdapter: () => ({
     getRoster: async () => ({

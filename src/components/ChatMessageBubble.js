@@ -150,14 +150,21 @@ const ChatMessageBubble = (props) => {
   const hasAttachment = Boolean(currentMessage && currentMessage.attachment);
   const hasExpiry = Boolean(currentMessage && typeof currentMessage.expiresAt === 'number');
   const hasUnconfirmed = Boolean(currentMessage && currentMessage.unconfirmedDevice);
+  const senderName =
+    currentMessage && !currentMessage.mine && currentMessage.user && currentMessage.user.name;
 
   return (
     <Bubble
       {...props}
       renderCustomView={
-        hasAttachment || hasExpiry || hasUnconfirmed
+        hasAttachment || hasExpiry || hasUnconfirmed || senderName
           ? () => (
               <View>
+                {senderName ? (
+                  <Text numberOfLines={1} style={styles.senderName} testID="chat-bubble-sender">
+                    {senderName}
+                  </Text>
+                ) : null}
                 <UnconfirmedDeviceBadge
                   light={Boolean(currentMessage.mine)}
                   visible={hasUnconfirmed}
@@ -256,6 +263,13 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontStyle: 'italic',
   },
+  senderName: {
+    color: '#0F766E',
+    fontSize: 12,
+    fontWeight: '600',
+    paddingHorizontal: 10,
+    paddingTop: 6,
+  },
   unconfirmedLightText: {
     color: '#FEF3C7',
   },
@@ -297,6 +311,7 @@ ChatMessageBubble.propTypes = {
     text: PropTypes.string,
     unconfirmedDevice: PropTypes.bool,
     unverified: PropTypes.bool,
+    user: PropTypes.shape({ name: PropTypes.string }),
   }),
   onOpenAttachment: PropTypes.func,
 };

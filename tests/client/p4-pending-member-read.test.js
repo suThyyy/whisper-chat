@@ -10,11 +10,11 @@ const device = (userId, deviceId) => ({
   ...signDeviceBundle({ deviceId, keyVersion: 1, keys: generateDeviceKeys() }),
 });
 
-it('reads messages that also address a member waiting for confirmation, without trusting them', async () => {
-  const [me, binh, chi] = [device(uuid(1), uuid(4)), device(uuid(2), uuid(5)), device(uuid(3), uuid(6))];
+const openGroup = () => {
+  const me = device(uuid(1), uuid(4));
   const directory = createKeyDirectory();
   const sync = async (signedDevices) => {
-    const { skipUserIds } = await directory.syncChatRoster({
+    const result = await directory.syncChatRoster({
       chatId: uuid(7),
       chatType: 'group',
       myUserId: me.userId,
@@ -24,8 +24,15 @@ it('reads messages that also address a member waiting for confirmation, without 
       },
       signedDevices,
     });
-    await directory.learn(signedDevices, { skipUserIds });
+    await directory.learn(signedDevices, { skipUserIds: result.skipUserIds });
   };
+
+  return { directory, me, sync };
+};
+
+it('reads messages that also address a member waiting for confirmation, without trusting them', async () => {
+  const { directory, me, sync } = openGroup();
+  const [binh, chi] = [device(uuid(2), uuid(5)), device(uuid(3), uuid(6))];
 
   await sync([me, binh]);
   await sync([me, binh, chi]);
@@ -34,4 +41,15 @@ it('reads messages that also address a member waiting for confirmation, without 
   expect(directory.rosterFor([me, binh, chi], { includePending: true })).toHaveLength(3);
   expect(directory.isPending(chi)).toBe(true);
   expect(directory.isPending(binh)).toBe(false);
+});
+
+it('asks again when a removed member is back before any roster without them was fetched', async () => {
+  const { directory, me, sync } = openGroup();
+  const binh = device(uuid(2), uuid(5));
+
+  await sync([me, binh]);
+  await directory.forgetMember(uuid(7), binh.userId);
+  await sync([me, binh]);
+
+  expect(directory.pendingMembersFor(uuid(7)).map(({ userId }) => userId)).toEqual([binh.userId]);
 });
