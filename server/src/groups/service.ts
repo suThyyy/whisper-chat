@@ -28,7 +28,8 @@ import {
   MAX_GROUP_MEMBERS,
   mustTransferBeforeLeave,
   notFound,
-  pathUuid
+  pathUuid,
+  unauthorized
 } from '../policy/index.js';
 
 /** Recent-reauth proof (auth module); absent means transfer/dissolve stay closed. */
@@ -120,6 +121,8 @@ export class GroupService {
       await tx.lockUsers([auth.userId, peek.inviterId]);
       const invite = await tx.getInvite(inviteId);
       if (!chat || chat.dissolvedAt !== null || !invite) throw notFound();
+      const actorUser = await tx.getUser(auth.userId);
+      if (!actorUser?.active) return fail(unauthorized());
       if (invite.status !== 'pending') return fail(conflict('INVITE_NOT_PENDING', 'Invite is no longer pending'));
       if (decision === 'reject') {
         await tx.setInviteStatus(inviteId, 'rejected', now);
@@ -129,10 +132,11 @@ export class GroupService {
         await tx.setInviteStatus(inviteId, 'expired', now);
         return fail(conflict('INVITE_EXPIRED', 'Invite has expired'));
       }
+      const inviterUser = await tx.getUser(invite.inviterId);
       const inviter = await tx.getMember(chat.id, invite.inviterId);
       const blocked =
         (await tx.hasBlock(invite.inviterId, auth.userId)) || (await tx.hasBlock(auth.userId, invite.inviterId));
-      if (!inviter || inviter.leftAt !== null || !canInvite(inviter.role) || blocked) {
+      if (!inviterUser?.active || !inviter || inviter.leftAt !== null || !canInvite(inviter.role) || blocked) {
         await tx.setInviteStatus(inviteId, 'expired', now);
         return fail(conflict('INVITE_INVALID', 'Invite is no longer valid'));
       }
@@ -205,10 +209,15 @@ export class GroupService {
     const now = this.now();
     await this.deps.store.transaction(async (tx) => {
       const { actor } = await this.lockedGroup(tx, chatId, auth.userId, [newOwnerId]);
+      const actorUser = await tx.getUser(auth.userId);
+      if (!actorUser?.active) throw unauthorized();
       if (!canTransferOwner(actor.role)) throw forbidden('FORBIDDEN', 'Only the owner can transfer ownership');
       await this.requireReauth(auth, token);
+      const targetUser = await tx.getUser(newOwnerId);
       const next = await this.activeMember(tx, chatId, newOwnerId);
-      if (!next || newOwnerId === auth.userId) throw conflict('INVALID_NEW_OWNER', 'New owner must be another active member');
+      if (!targetUser?.active || !next || newOwnerId === auth.userId) {
+        throw conflict('INVALID_NEW_OWNER', 'New owner must be another active member');
+      }
       await tx.setMemberRole(chatId, auth.userId, 'admin');
       await tx.setMemberRole(chatId, newOwnerId, 'owner');
       await tx.bumpMembership(chatId, now);

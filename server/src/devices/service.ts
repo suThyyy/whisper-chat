@@ -1,9 +1,26 @@
-import type { AuthStore } from '../auth/store.js';
-import { validatePushTokenRequest } from '../auth/validation.js';
+import { sanitizeAuditMetadata } from '../audit/index.js';
+import { verifyBundleSignature, verifyDeviceApprovalSignature } from '../auth/signing.js';
+import type { AuthStore, DeviceSummary } from '../auth/store.js';
+import {
+  validateDeviceApprovalRequest,
+  validatePushTokenRequest,
+  validateSecurityEventRequest
+} from '../auth/validation.js';
+import type { ReauthVerifier } from '../groups/service.js';
 import type { AuthContext } from '../messages/ports.js';
-import { conflict, notFound, pathUuid } from '../policy/index.js';
+import { badRequest, conflict, forbidden, notFound, pathUuid } from '../policy/index.js';
 import { RULES, type RateLimiter } from '../rate-limit/limiter.js';
 import type { SessionDisconnector } from '../sessions/socket-registry.js';
+
+export const MAX_APPROVED_DEVICES = 3;
+
+export interface DeviceBundleWire {
+  deviceId: string;
+  keyVersion: number;
+  x25519Public: string;
+  ed25519Public: string;
+  bundleSignature: string;
+}
 
 export interface DeviceWire {
   id: string;
@@ -12,6 +29,7 @@ export interface DeviceWire {
   displayName: string;
   enrolledAt: number;
   revokedAt: number | null;
+  bundle?: DeviceBundleWire;
 }
 
 export interface SessionWire {
@@ -26,6 +44,7 @@ export interface SessionWire {
 export interface DeviceSessionServiceDeps {
   store: AuthStore;
   limiter: RateLimiter;
+  reauth?: ReauthVerifier;
   disconnector?: SessionDisconnector;
   now?: () => Date;
 }
@@ -37,17 +56,151 @@ export class DeviceSessionService {
     this.now = deps.now ?? (() => new Date());
   }
 
-  async listDevices(auth: AuthContext): Promise<DeviceWire[]> {
-    await this.deps.limiter.consume([RULES.devicesListUid, auth.userId]);
-    const rows = await this.deps.store.listUserDevices(auth.userId);
-    return rows.map((d) => ({
+  private toDeviceWire(d: DeviceSummary): DeviceWire {
+    return {
       id: d.id,
       status: d.status.toLowerCase() as DeviceWire['status'],
       keyVersion: d.keyVersion,
       displayName: d.displayName,
       enrolledAt: d.enrolledAt.getTime(),
-      revokedAt: d.revokedAt ? d.revokedAt.getTime() : null
-    }));
+      revokedAt: d.revokedAt ? d.revokedAt.getTime() : null,
+      ...(d.bundle
+        ? {
+            bundle: {
+              deviceId: d.bundle.deviceId,
+              keyVersion: d.bundle.keyVersion,
+              x25519Public: d.bundle.x25519Public,
+              ed25519Public: d.bundle.ed25519Public,
+              bundleSignature: d.bundle.bundleSignature
+            }
+          }
+        : {})
+    };
+  }
+
+  async listDevices(auth: AuthContext): Promise<DeviceWire[]> {
+    await this.deps.limiter.consume([RULES.devicesListUid, auth.userId]);
+    const rows = await this.deps.store.listUserDevices(auth.userId);
+    return rows.map((d) => this.toDeviceWire(d));
+  }
+
+  async approveDevice(
+    auth: AuthContext,
+    deviceIdParam: string,
+    requestId: string,
+    body: unknown
+  ): Promise<DeviceWire> {
+    await this.deps.limiter.consume([RULES.deviceApproveUid, auth.userId]);
+    const targetDeviceId = pathUuid(deviceIdParam);
+    const input = validateDeviceApprovalRequest(body);
+    if (input.approvingDeviceId !== auth.deviceId) {
+      throw forbidden('DEVICE_MISMATCH', 'approvingDeviceId must match the authenticated device');
+    }
+    if (!this.deps.reauth || !(await this.deps.reauth.verify(auth, input.reauthToken))) {
+      throw forbidden('REAUTH_REQUIRED', 'Recent re-authentication required');
+    }
+
+    const result = await this.deps.store.approveDevice({
+      userId: auth.userId,
+      approvingDeviceId: auth.deviceId,
+      targetDeviceId,
+      approvalSignature: input.approvalSignature,
+      maxApprovedDevices: MAX_APPROVED_DEVICES,
+      now: this.now(),
+      verifySignature: (approvingEd25519Public, target) =>
+        verifyBundleSignature(target) &&
+        verifyDeviceApprovalSignature(approvingEd25519Public, input.approvalSignature, {
+          userId: auth.userId,
+          approvingDeviceId: auth.deviceId,
+          deviceId: target.deviceId,
+          keyVersion: target.keyVersion,
+          x25519Public: target.x25519Public,
+          ed25519Public: target.ed25519Public
+        })
+    });
+
+    if (result.kind === 'not_found') throw notFound();
+    if (result.kind === 'not_approved_approver') {
+      await this.deps.store.audit({
+        action: 'device.approve',
+        outcome: 'DENIED',
+        requestId,
+        actorUserId: auth.userId,
+        actorSessionId: auth.sessionId,
+        targetType: 'device',
+        targetId: targetDeviceId,
+        metadata: sanitizeAuditMetadata({ reason: 'approver_not_approved' })
+      });
+      throw forbidden('DEVICE_NOT_APPROVED', 'Approving device is not active');
+    }
+    if (result.kind === 'revoked') {
+      await this.deps.store.audit({
+        action: 'device.approve',
+        outcome: 'DENIED',
+        requestId,
+        actorUserId: auth.userId,
+        actorSessionId: auth.sessionId,
+        targetType: 'device',
+        targetId: targetDeviceId,
+        metadata: sanitizeAuditMetadata({ reason: 'target_revoked' })
+      });
+      throw conflict('DEVICE_REVOKED', 'Cannot approve a revoked device');
+    }
+    if (result.kind === 'already_approved') {
+      throw conflict('DEVICE_ALREADY_APPROVED', 'Device is already approved');
+    }
+    if (result.kind === 'invalid_signature') {
+      await this.deps.store.audit({
+        action: 'device.approve',
+        outcome: 'DENIED',
+        requestId,
+        actorUserId: auth.userId,
+        actorSessionId: auth.sessionId,
+        targetType: 'device',
+        targetId: targetDeviceId,
+        metadata: sanitizeAuditMetadata({ reason: 'invalid_signature' })
+      });
+      throw badRequest('INVALID_SIGNATURE', 'Invalid device approval signature');
+    }
+    if (result.kind === 'max_devices') {
+      await this.deps.store.audit({
+        action: 'device.approve',
+        outcome: 'DENIED',
+        requestId,
+        actorUserId: auth.userId,
+        actorSessionId: auth.sessionId,
+        targetType: 'device',
+        targetId: targetDeviceId,
+        metadata: sanitizeAuditMetadata({ reason: 'max_devices' })
+      });
+      throw conflict('MAX_DEVICES_REACHED', 'Maximum of 3 approved devices reached');
+    }
+
+    await this.deps.store.audit({
+      action: 'device.approve',
+      outcome: 'ALLOWED',
+      requestId,
+      actorUserId: auth.userId,
+      actorSessionId: auth.sessionId,
+      targetType: 'device',
+      targetId: targetDeviceId
+    });
+    return this.toDeviceWire(result.device);
+  }
+
+  async reportSecurityEvent(auth: AuthContext, requestId: string, body: unknown): Promise<void> {
+    await this.deps.limiter.consume([RULES.securityEventDevice, auth.deviceId]);
+    const input = validateSecurityEventRequest(body);
+    await this.deps.store.audit({
+      action: `security.${input.kind}`,
+      outcome: 'ALLOWED',
+      requestId,
+      actorUserId: auth.userId,
+      actorSessionId: auth.sessionId,
+      targetType: 'device',
+      targetId: auth.deviceId,
+      metadata: sanitizeAuditMetadata({ kind: input.kind })
+    });
   }
 
   async listSessions(auth: AuthContext): Promise<SessionWire[]> {

@@ -95,6 +95,98 @@ export class InMemoryAccessStore implements AccessStore {
     this.state.devices = this.state.devices.filter((d) => d.deviceId !== deviceId);
   }
 
+  updateUserProfile(id: string, patch: { displayName?: string; about?: string }): void {
+    const user = this.state.users.get(id);
+    if (!user) return;
+    if (patch.displayName !== undefined) user.displayName = patch.displayName;
+    if (patch.about !== undefined) user.about = patch.about;
+  }
+
+  hasOwnedActiveGroup(userId: string): boolean {
+    for (const member of this.state.members.values()) {
+      if (member.userId === userId && member.role === 'owner' && member.leftAt === null) {
+        const chat = this.state.chats.get(member.chatId);
+        if (chat && chat.type === 'group' && chat.dissolvedAt === null) return true;
+      }
+    }
+    return false;
+  }
+
+  anonymizeDeletedUser(userId: string): void {
+    const user = this.state.users.get(userId);
+    if (user) {
+      user.displayName = 'Deleted User';
+      user.about = '';
+      user.active = false;
+      user.deviceRosterVersion += 1;
+    }
+    this.state.devices = this.state.devices.filter((d) => d.userId !== userId);
+  }
+
+  /**
+   * Executes inside `transaction(...)`: rejects if user owns any active group, otherwise leaves
+   * all active groups (bumping membershipVersion), deletes pending group invites, friendships
+   * and blocks, anonymizes the user and returns device targets for group inbox events.
+   */
+  deleteUserSocialAndGroups(
+    userId: string,
+    now: Date
+  ): {
+    ownsGroup: boolean;
+    groupUpdates: Array<{ chatId: string; membershipVersion: number; deviceIds: string[] }>;
+  } {
+    if (this.hasOwnedActiveGroup(userId)) {
+      return { ownsGroup: true, groupUpdates: [] };
+    }
+
+    const activeGroupMemberships = [...this.state.members.values()]
+      .filter((m) => {
+        if (m.userId !== userId || m.leftAt !== null) return false;
+        const chat = this.state.chats.get(m.chatId);
+        return Boolean(chat && chat.type === 'group' && chat.dissolvedAt === null);
+      })
+      .sort((a, b) => (a.chatId < b.chatId ? -1 : a.chatId > b.chatId ? 1 : 0));
+
+    const groupUpdates: Array<{ chatId: string; membershipVersion: number; deviceIds: string[] }> = [];
+    for (const membership of activeGroupMemberships) {
+      membership.leftAt = now;
+      const chat = this.state.chats.get(membership.chatId);
+      if (!chat) continue;
+      chat.membershipVersion += 1;
+
+      const remainingUserIds = new Set<string>();
+      for (const other of this.state.members.values()) {
+        if (other.chatId === chat.id && other.leftAt === null) {
+          remainingUserIds.add(other.userId);
+        }
+      }
+      const deviceIds = this.state.devices
+        .filter((d) => remainingUserIds.has(d.userId))
+        .map((d) => d.deviceId);
+      groupUpdates.push({ chatId: chat.id, membershipVersion: chat.membershipVersion, deviceIds });
+    }
+
+    for (const [inviteId, invite] of this.state.invites.entries()) {
+      if (invite.status === 'pending' && (invite.inviteeId === userId || invite.inviterId === userId)) {
+        this.state.invites.delete(inviteId);
+      }
+    }
+    for (const [friendshipId, friendship] of this.state.friendships.entries()) {
+      if (friendship.requesterId === userId || friendship.recipientId === userId) {
+        this.state.friendships.delete(friendshipId);
+      }
+    }
+    for (const key of [...this.state.blocks]) {
+      const [owner, target] = key.split('>');
+      if (owner === userId || target === userId) {
+        this.state.blocks.delete(key);
+      }
+    }
+
+    this.anonymizeDeletedUser(userId);
+    return { ownsGroup: false, groupUpdates };
+  }
+
   async transaction<T>(fn: (tx: AccessTx) => Promise<T>): Promise<T> {
     const run = async (): Promise<T> => {
       const backup = structuredClone(this.state);

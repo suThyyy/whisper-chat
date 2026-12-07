@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { sameTokenHash } from '../sessions/refresh-token.js';
 import type {
+  ApproveDeviceResult,
   AuditRecord,
   AuthStore,
   ChallengeRecord,
+  DeleteAccountResult,
   DeviceKeyRecord,
   DeviceRecord,
   DeviceState,
@@ -65,8 +67,17 @@ export interface MemAuditEntry extends AuditRecord {
 
 export interface InMemoryAuthHooks {
   onAccountCreated?: (account: NewAccount, now: Date) => void;
+  onProfileUpdated?: (userId: string, patch: { displayName?: string; about?: string }) => void;
+  onDeviceApproved?: (userId: string, device: { displayName: string; key: DeviceKeyRecord }) => void;
   onDeviceRevoked?: (userId: string, deviceId: string) => void;
   onUserDisabled?: (userId: string) => void;
+  hasOwnedActiveGroup?: (userId: string) => boolean;
+  onAccountDeleted?: (userId: string) => void;
+  runAccountDelete?: (
+    userId: string,
+    now: Date,
+    performAuthDelete: () => DeleteAccountResult
+  ) => Promise<DeleteAccountResult>;
 }
 
 /** TEST-ONLY AuthStore with the same semantics as PrismaAuthStore (single-threaded, so no locks). */
@@ -117,6 +128,13 @@ export class InMemoryAuthStore implements AuthStore {
     return c.challengeHash;
   }
 
+  async consumeEnrollmentToken(id: string, now: Date): Promise<{ userId: string; deviceId: string | null } | null> {
+    const c = this.challenges.get(id);
+    if (!c || c.purpose !== 'enroll_pending' || c.usedAt || c.expiresAt <= now || !c.userId) return null;
+    c.usedAt = now;
+    return { userId: c.userId, deviceId: c.deviceId ?? null };
+  }
+
   async findUserByEmail(normalizedEmail: string): Promise<UserRecord | null> {
     return [...this.users.values()].find((u) => u.normalizedEmail === normalizedEmail) ?? null;
   }
@@ -131,6 +149,8 @@ export class InMemoryAuthStore implements AuthStore {
     this.users.set(account.user.id, {
       ...account.user,
       about: '',
+      avatarObjectKey: null,
+      avatarMime: null,
       globalRole: 'USER',
       createdAt: now,
       disabledAt: null,
@@ -140,6 +160,107 @@ export class InMemoryAuthStore implements AuthStore {
     this.addSession(account.session, now);
     this.hooks.onAccountCreated?.(account, now);
     return 'created';
+  }
+
+  async updateProfile(
+    userId: string,
+    patch: { displayName?: string; about?: string }
+  ): Promise<UserRecord | null> {
+    const user = this.users.get(userId);
+    if (!user || user.disabledAt || user.deletedAt) return null;
+    if (patch.displayName !== undefined) user.displayName = patch.displayName;
+    if (patch.about !== undefined) user.about = patch.about;
+    this.hooks.onProfileUpdated?.(userId, patch);
+    return { ...user };
+  }
+
+  async changePassword(
+    userId: string,
+    keepSessionId: string,
+    newPasswordHash: string,
+    now: Date
+  ): Promise<{ changed: boolean; revokedSessionIds: string[] }> {
+    const user = this.users.get(userId);
+    if (!user || user.disabledAt || user.deletedAt) return { changed: false, revokedSessionIds: [] };
+    user.passwordHash = newPasswordHash;
+    const revokedSessionIds: string[] = [];
+    for (const s of this.sessions.values()) {
+      if (s.userId === userId && s.id !== keepSessionId) {
+        if (s.active) revokedSessionIds.push(s.id);
+        this.revokeFamily(s, s.familyId, 'password_changed', now);
+      }
+    }
+    return { changed: true, revokedSessionIds };
+  }
+
+  async deleteAccount(userId: string, now: Date, audit: AuditRecord): Promise<DeleteAccountResult> {
+    const performAuthDelete = (): DeleteAccountResult => {
+      const user = this.users.get(userId);
+      if (!user || user.deletedAt !== null) return { kind: 'not_found' };
+      const previousAvatarKey = user.avatarObjectKey;
+      user.normalizedEmail = `deleted:${userId}`;
+      user.passwordHash = '!deleted';
+      user.displayName = 'Deleted User';
+      user.about = '';
+      user.avatarObjectKey = null;
+      user.avatarMime = null;
+      user.deletedAt = now;
+      for (const d of this.devices.values()) {
+        if (d.userId === userId && d.status !== 'REVOKED') {
+          d.status = 'REVOKED';
+          d.revokedAt = now;
+          d.pushProvider = null;
+          d.pushToken = null;
+        }
+      }
+      const revokedSessionIds: string[] = [];
+      for (const s of this.sessions.values()) {
+        if (s.userId === userId) {
+          if (s.active) revokedSessionIds.push(s.id);
+          this.revokeFamily(s, s.familyId, 'account_deleted', now);
+        }
+      }
+      this.pushAudit(audit, now);
+      return { kind: 'deleted', revokedSessionIds, previousAvatarKey, inboxEvents: [] };
+    };
+
+    if (this.hooks.runAccountDelete) {
+      return this.hooks.runAccountDelete(userId, now, performAuthDelete);
+    }
+    if (this.hooks.hasOwnedActiveGroup?.(userId)) {
+      return { kind: 'owns_group' };
+    }
+    const result = performAuthDelete();
+    if (result.kind === 'deleted') this.hooks.onAccountDeleted?.(userId);
+    return result;
+  }
+
+  async setUserAvatar(
+    userId: string,
+    objectKey: string,
+    mime: 'image/jpeg' | 'image/png'
+  ): Promise<{ ok: boolean; previousObjectKey: string | null }> {
+    const user = this.users.get(userId);
+    if (!user || user.disabledAt || user.deletedAt) return { ok: false, previousObjectKey: null };
+    const previousObjectKey = user.avatarObjectKey;
+    user.avatarObjectKey = objectKey;
+    user.avatarMime = mime;
+    return { ok: true, previousObjectKey };
+  }
+
+  async clearUserAvatar(userId: string): Promise<{ ok: boolean; previousObjectKey: string | null }> {
+    const user = this.users.get(userId);
+    if (!user || user.disabledAt || user.deletedAt) return { ok: false, previousObjectKey: null };
+    const previousObjectKey = user.avatarObjectKey;
+    user.avatarObjectKey = null;
+    user.avatarMime = null;
+    return { ok: true, previousObjectKey };
+  }
+
+  async getUserAvatarMeta(userId: string): Promise<{ objectKey: string; mime: 'image/jpeg' | 'image/png' } | null> {
+    const user = this.users.get(userId);
+    if (!user || user.disabledAt || user.deletedAt || !user.avatarObjectKey || !user.avatarMime) return null;
+    return { objectKey: user.avatarObjectKey, mime: user.avatarMime };
   }
 
   private addDevice(userId: string, displayName: string, key: DeviceKeyRecord, status: DeviceState, now: Date): void {
@@ -202,18 +323,66 @@ export class InMemoryAuthStore implements AuthStore {
     await this.insertChallenge(enrollment);
   }
 
+  async approveDevice(params: {
+    userId: string;
+    approvingDeviceId: string;
+    targetDeviceId: string;
+    approvalSignature: string;
+    maxApprovedDevices: number;
+    now: Date;
+    verifySignature: (approvingEd25519Public: string, target: DeviceKeyRecord) => boolean;
+  }): Promise<ApproveDeviceResult> {
+    const user = this.users.get(params.userId);
+    if (!user || user.disabledAt || user.deletedAt) return { kind: 'not_approved_approver' };
+    const approving = this.devices.get(params.approvingDeviceId);
+    const approvingKey = approving ? this.keys.get(this.keyOf(approving.id, approving.currentKeyVersion)) : undefined;
+    if (!approving || approving.userId !== params.userId || approving.status !== 'APPROVED' || !approvingKey) {
+      return { kind: 'not_approved_approver' };
+    }
+    const target = this.devices.get(params.targetDeviceId);
+    if (!target || target.userId !== params.userId) return { kind: 'not_found' };
+    if (target.status === 'REVOKED') return { kind: 'revoked' };
+    if (target.status === 'APPROVED') return { kind: 'already_approved' };
+    const targetKey = this.keys.get(this.keyOf(target.id, target.currentKeyVersion));
+    if (!targetKey || !params.verifySignature(approvingKey.ed25519Public, targetKey)) {
+      return { kind: 'invalid_signature' };
+    }
+    const approvedCount = [...this.devices.values()].filter(
+      (d) => d.userId === params.userId && d.status === 'APPROVED'
+    ).length;
+    if (approvedCount >= params.maxApprovedDevices) return { kind: 'max_devices' };
+    target.status = 'APPROVED';
+    this.hooks.onDeviceApproved?.(params.userId, { displayName: target.displayName, key: { ...targetKey } });
+    return {
+      kind: 'approved',
+      device: {
+        id: target.id,
+        status: target.status,
+        keyVersion: target.currentKeyVersion,
+        displayName: target.displayName,
+        enrolledAt: target.enrolledAt,
+        revokedAt: target.revokedAt,
+        bundle: { ...targetKey }
+      }
+    };
+  }
+
   async listUserDevices(userId: string): Promise<DeviceSummary[]> {
     return [...this.devices.values()]
       .filter((d) => d.userId === userId)
       .sort((a, b) => b.enrolledAt.getTime() - a.enrolledAt.getTime() || (a.id < b.id ? -1 : 1))
-      .map((d) => ({
-        id: d.id,
-        status: d.status,
-        keyVersion: d.currentKeyVersion,
-        displayName: d.displayName,
-        enrolledAt: d.enrolledAt,
-        revokedAt: d.revokedAt
-      }));
+      .map((d) => {
+        const key = this.keys.get(this.keyOf(d.id, d.currentKeyVersion)) ?? null;
+        return {
+          id: d.id,
+          status: d.status,
+          keyVersion: d.currentKeyVersion,
+          displayName: d.displayName,
+          enrolledAt: d.enrolledAt,
+          revokedAt: d.revokedAt,
+          bundle: key ? { ...key } : null
+        };
+      });
   }
 
   async listUserSessions(userId: string): Promise<SessionSummary[]> {

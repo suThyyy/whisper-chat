@@ -1,9 +1,15 @@
-const { generateDeviceKeys, toBase64Url } = require('../../src/security');
+const authVector = require('../../server/test/fixtures/auth-signing.vector.json');
+const deviceApprovalVector = require('../../server/test/fixtures/device-approval.vector.json');
+const { generateDeviceKeys, fromBase64Url, toBase64Url } = require('../../src/security');
 const {
   authProofSigningBytes,
+  deviceApprovalSigningBytes,
   deviceBundleSigningBytes,
+  deviceComparisonCode,
   signAuthProof,
+  signDeviceApproval,
   signDeviceBundle,
+  verifyDeviceBundleSignature,
 } = require('../../src/platform/security/authSigning');
 const { bundleBytes, proofBytes, verifySignature } = require('./auth-gateway');
 
@@ -85,7 +91,70 @@ describe('device bundle and auth proof signing bytes', () => {
   });
 });
 
-// server/test/fixtures/auth-signing.vector.json is published by the server worker and did not exist
-// when this was written; the app side is checked against hand-built bytes and an independent
-// verifier (auth-gateway.js) instead.
-it.todo('matches server/test/fixtures/auth-signing.vector.json once the server publishes it');
+it('matches server/test/fixtures/auth-signing.vector.json', () => {
+  const keys = {
+    ed25519PublicKey: fromBase64Url(authVector.keys.ed25519Public, 32),
+    ed25519Seed: fromBase64Url(authVector.keys.ed25519Seed, 32),
+    x25519PublicKey: fromBase64Url(authVector.keys.x25519Public, 32),
+  };
+
+  const bundleBytesActual = deviceBundleSigningBytes(authVector.deviceBundle.input);
+  expect(Buffer.from(bundleBytesActual).toString('hex')).toBe(
+    authVector.deviceBundle.signingBytesHex
+  );
+
+  const signedBundle = signDeviceBundle({
+    deviceId: authVector.deviceBundle.input.deviceId,
+    keyVersion: authVector.deviceBundle.input.keyVersion,
+    keys,
+  });
+  expect(signedBundle.bundleSignature).toBe(authVector.deviceBundle.bundleSignature);
+  expect(verifyDeviceBundleSignature(signedBundle)).toBe(true);
+
+  const proofBytesActual = authProofSigningBytes(authVector.authProof.input);
+  expect(Buffer.from(proofBytesActual).toString('hex')).toBe(authVector.authProof.signingBytesHex);
+
+  const signedProof = signAuthProof({
+    challenge: {
+      challenge: authVector.authProof.input.challenge,
+      challengeId: authVector.authProof.input.challengeId,
+    },
+    deviceId: authVector.authProof.input.deviceId,
+    keys,
+    purpose: authVector.authProof.input.purpose,
+  });
+  expect(signedProof.signature).toBe(authVector.authProof.signature);
+});
+
+it('matches server/test/fixtures/device-approval.vector.json and formats 30-digit comparison codes', () => {
+  const keys = {
+    ed25519PublicKey: fromBase64Url(deviceApprovalVector.keys.ed25519Public, 32),
+    ed25519Seed: fromBase64Url(deviceApprovalVector.keys.ed25519Seed, 32),
+  };
+
+  const actualBytes = deviceApprovalSigningBytes(deviceApprovalVector.input);
+  expect(Buffer.from(actualBytes).toString('hex')).toBe(deviceApprovalVector.signingBytesHex);
+
+  const signature = signDeviceApproval({
+    approvingDeviceId: deviceApprovalVector.input.approvingDeviceId,
+    bundle: {
+      deviceId: deviceApprovalVector.input.deviceId,
+      ed25519Public: deviceApprovalVector.input.ed25519Public,
+      keyVersion: deviceApprovalVector.input.keyVersion,
+      x25519Public: deviceApprovalVector.input.x25519Public,
+    },
+    keys,
+    userId: deviceApprovalVector.input.userId,
+  });
+  expect(signature).toBe(deviceApprovalVector.signature);
+  expect(
+    verifySignature(
+      signature,
+      Buffer.from(deviceApprovalVector.signingBytesHex, 'hex'),
+      deviceApprovalVector.keys.ed25519Public
+    )
+  ).toBe(true);
+
+  const code = deviceComparisonCode(deviceApprovalVector.input);
+  expect(code).toMatch(/^\d{5}( \d{5}){5}$/);
+});

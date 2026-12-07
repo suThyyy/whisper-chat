@@ -1,9 +1,12 @@
 import type { FastifyInstance } from 'fastify';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DeviceSessionService, deviceSessionRoutes, StoreDeviceKeyDirectory } from '../devices/index.js';
+import type { InboxNotifier } from '../events/inbox.js';
 import type { ReauthVerifier } from '../groups/service.js';
 import { RateLimiter, type RateLimitStore } from '../rate-limit/index.js';
 import { SessionAccessTokenVerifier, SessionReauthVerifier, type SessionDisconnector } from '../sessions/index.js';
-import { userRoutes } from '../users/index.js';
+import { AvatarVolume, userRoutes } from '../users/index.js';
 import { AccessTokens, type JwtKeySet } from './jwt.js';
 import { PasswordHasher } from './password.js';
 import { authRoutes } from './routes.js';
@@ -17,6 +20,9 @@ export interface RegisterAuthDeps {
   hmacKey: Uint8Array;
   hasher?: PasswordHasher;
   disconnector?: SessionDisconnector;
+  avatarRoot?: string;
+  canViewAvatar?: (viewerId: string, targetUserId: string) => Promise<boolean>;
+  notifier?: InboxNotifier;
   now?: () => Date;
 }
 
@@ -38,17 +44,23 @@ export function registerAuth(app: FastifyInstance, deps: RegisterAuthDeps): Auth
   const verifier = new SessionAccessTokenVerifier(tokens, deps.store, now);
   const reauth = new SessionReauthVerifier(tokens, deps.store, now);
   const deviceKeys = new StoreDeviceKeyDirectory(deps.store);
+  const avatarVolume = new AvatarVolume(deps.avatarRoot ?? join(tmpdir(), 'whisperchat-ciphertext-local'));
   const service = new AuthService({
     store: deps.store,
     tokens,
     hasher,
     limiter,
+    reauth,
+    avatarVolume,
+    ...(deps.canViewAvatar ? { canViewAvatar: deps.canViewAvatar } : {}),
+    ...(deps.notifier ? { notifier: deps.notifier } : {}),
     ...(deps.disconnector ? { disconnector: deps.disconnector } : {}),
     now
   });
   const devices = new DeviceSessionService({
     store: deps.store,
     limiter,
+    reauth,
     ...(deps.disconnector ? { disconnector: deps.disconnector } : {}),
     now
   });

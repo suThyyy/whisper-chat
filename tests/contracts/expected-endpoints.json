@@ -12,6 +12,9 @@
     "PATCH /me",
     "POST /me/password",
     "POST /me/delete",
+    "PUT /me/avatar",
+    "DELETE /me/avatar",
+    "GET /users/{id}/avatar",
     "GET /users",
     "GET /friends",
     "POST /friend-requests",
@@ -53,7 +56,8 @@
     "PUT /devices/{id}/push-token",
     "DELETE /devices/{id}/push-token",
     "GET /admin/audit",
-    "POST /admin/users/{id}/disable"
+    "POST /admin/users/{id}/disable",
+    "POST /security-events"
   ],
   "approvedDeviations": {
     "DELETE /me": "POST /me/delete (contracts/FROZEN.md, deviation 1)"

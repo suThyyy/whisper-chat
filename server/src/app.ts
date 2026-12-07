@@ -23,6 +23,7 @@ import {
   registerAccessSlice,
   type AccessStore
 } from './chats/index.js';
+import { INBOX_RETENTION_MS, noopNotifier, type InboxEventRecord, type InboxNotifier } from './events/inbox.js';
 import { OutboxWorker } from './events/outbox.js';
 import {
   FileVolume,
@@ -140,6 +141,12 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
   const rateLimitStore: RateLimitStore =
     options.rateLimitStore ?? (db ? new PrismaRateLimitStore(db) : new InMemoryRateLimitStore());
   const accessStore: AccessStore = options.accessStore ?? (db ? new PrismaAccessStore(db) : new InMemoryAccessStore());
+  const ciphertextRoot =
+    options.ciphertextRoot ?? process.env.CIPHERTEXT_ROOT ?? join(tmpdir(), 'whisperchat-ciphertext-local');
+  let inboxNotifier: InboxNotifier = noopNotifier;
+  let recordGroupInboxEvents: (
+    items: Array<{ deviceId: string; chatId: string; objectId: string; revision: number; now: Date }>
+  ) => InboxEventRecord[] = () => [];
 
   if (authStore instanceof InMemoryAuthStore && accessStore instanceof InMemoryAccessStore) {
     authStore.setHooks({
@@ -155,12 +162,60 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
           displayName: account.device.displayName
         });
       },
+      onProfileUpdated(userId, patch) {
+        accessStore.updateUserProfile(userId, patch);
+      },
+      onDeviceApproved(userId, device) {
+        accessStore.addDevice({
+          userId,
+          deviceId: device.key.deviceId,
+          keyVersion: device.key.keyVersion,
+          x25519Public: device.key.x25519Public,
+          ed25519Public: device.key.ed25519Public,
+          bundleSignature: device.key.bundleSignature,
+          displayName: device.displayName
+        });
+        accessStore.bumpDeviceVersion(userId);
+      },
       onDeviceRevoked(userId, deviceId) {
         accessStore.removeDevice(deviceId);
         accessStore.bumpDeviceVersion(userId);
       },
       onUserDisabled(userId) {
         accessStore.setUserActive(userId, false);
+      },
+      hasOwnedActiveGroup(userId) {
+        return accessStore.hasOwnedActiveGroup(userId);
+      },
+      onAccountDeleted(userId) {
+        accessStore.anonymizeDeletedUser(userId);
+      },
+      runAccountDelete(userId, deletedAt, performAuthDelete) {
+        return accessStore
+          .transaction(async () => {
+            const social = accessStore.deleteUserSocialAndGroups(userId, deletedAt);
+            if (social.ownsGroup) return { kind: 'owns_group' as const };
+            const authRes = performAuthDelete();
+            if (authRes.kind !== 'deleted') throw new Error('ACCOUNT_NOT_FOUND_ABORT');
+            const inboxEvents = recordGroupInboxEvents(
+              social.groupUpdates.flatMap((g) =>
+                g.deviceIds.map((deviceId) => ({
+                  deviceId,
+                  chatId: g.chatId,
+                  objectId: userId,
+                  revision: g.membershipVersion,
+                  now: deletedAt
+                }))
+              )
+            );
+            return { ...authRes, inboxEvents };
+          })
+          .catch((error: unknown) => {
+            if (error instanceof Error && error.message === 'ACCOUNT_NOT_FOUND_ABORT') {
+              return { kind: 'not_found' as const };
+            }
+            throw error;
+          });
       }
     });
   }
@@ -221,6 +276,12 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
     hmacKey,
     ...(options.hasher ? { hasher: options.hasher } : {}),
     disconnector: sessionSockets,
+    avatarRoot: ciphertextRoot,
+    canViewAvatar: async (viewerId, targetUserId) => {
+      const allowed = await accessStore.filterPresenceTargets(viewerId, [targetUserId]);
+      return allowed.includes(targetUserId);
+    },
+    notifier: { notify: (events) => inboxNotifier.notify(events) },
     now
   });
 
@@ -277,8 +338,6 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
       });
   const fileStore = db ? new PrismaFileStore(db) : new InMemoryFileStore(messageStore as InMemoryMessageStore);
   const controlStore = db ? new PrismaControlStore(db) : new InMemoryControlStore(messageStore as InMemoryMessageStore);
-  const ciphertextRoot =
-    options.ciphertextRoot ?? process.env.CIPHERTEXT_ROOT ?? join(tmpdir(), 'whisperchat-ciphertext-local');
 
   const messaging = registerMessaging(app, io, {
     tokens: auth.verifier,
@@ -287,6 +346,25 @@ export function createGateway(options: GatewayOptions = {}): Gateway {
     store: messageStore,
     now
   });
+  inboxNotifier = { notify: (events) => messaging.notify(events) };
+  if (messageStore instanceof InMemoryMessageStore) {
+    recordGroupInboxEvents = (items) =>
+      items.map((item) => {
+        const event: InboxEventRecord = {
+          id: randomUUID(),
+          deviceId: item.deviceId,
+          cursor: messageStore.allocateInboxCursor(),
+          kind: 'group',
+          chatId: item.chatId,
+          objectId: item.objectId,
+          revision: item.revision,
+          createdAt: item.now,
+          expiresAt: new Date(item.now.getTime() + INBOX_RETENTION_MS)
+        };
+        messageStore.inboxEvents.push(event);
+        return event;
+      });
+  }
   registerFilesSlice(app, {
     tokens: auth.verifier,
     deviceKeys: auth.deviceKeys,

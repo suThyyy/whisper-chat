@@ -6,7 +6,6 @@ import {
   View,
   Image,
   Alert,
-  TextInput,
   StatusBar,
   StyleSheet,
   TouchableOpacity,
@@ -14,6 +13,7 @@ import {
 
 import backImage from '../assets/background.png';
 import { colors, spacing } from '../config/constants';
+import AppTextInput from '../components/AppTextInput';
 import { AuthenticatedUserContext } from '../contexts/AuthenticatedUserContext';
 import {
   EMAIL_MAX_LENGTH,
@@ -69,7 +69,7 @@ export default function SignUp({ navigation }) {
       <View style={styles.whiteSheet} />
       <SafeAreaView style={styles.form}>
         <Text style={styles.title}>Sign Up</Text>
-        <TextInput
+        <AppTextInput
           style={styles.input}
           placeholder="Enter name"
           autoCapitalize="none"
@@ -80,7 +80,7 @@ export default function SignUp({ navigation }) {
           value={username}
           onChangeText={setUsername}
         />
-        <TextInput
+        <AppTextInput
           style={styles.input}
           placeholder="Enter email"
           autoCapitalize="none"
@@ -90,7 +90,7 @@ export default function SignUp({ navigation }) {
           value={email}
           onChangeText={setEmail}
         />
-        <TextInput
+        <AppTextInput
           style={styles.input}
           placeholder="Enter password (12-128 characters)"
           autoCapitalize="none"
