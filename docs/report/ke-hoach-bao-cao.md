@@ -48,7 +48,7 @@ Trạng thái: ✅ đã có và có bằng chứng · 🟡 có một phần · �
 | Bằng chứng | DB thật: cột `passwordHash` dạng `$argon2id$v=19$m=65536,t=3,p=1$…` (đã kiểm trên tài khoản `suthy`). Test: 2 user cùng mật khẩu → hash khác. |
 | Demo | H1: mở bảng `User`, chỉ ra hash + salt khác nhau. Có thể thêm: thử bẻ hash bằng hashcat trong 60 giây → so tốc độ Argon2id với SHA-256 (con số minh họa). |
 | Trạng thái | ✅ |
-| Giới hạn | Đổi mật khẩu / quên mật khẩu chưa có. |
+| Giới hạn | Đổi mật khẩu đã có, đã thử trên máy thật. Chưa có quên mật khẩu. |
 
 ### 2.2 Xác thực và quản lý phiên
 | | |
@@ -58,7 +58,7 @@ Trạng thái: ✅ đã có và có bằng chứng · 🟡 có một phần · �
 | Bằng chứng | Test `server/test/auth-*.test.ts`, `p2-sessions-devices.test.ts`; demo e `--self-test` 5/5 (ngắt socket ~5ms). |
 | Demo | H2 (soi JWT trên jwt.io: chỉ có `sub, sid, did, exp…`), H4 = demo e (dùng lại refresh), H5 (thu hồi phiên từ màn Thiết bị & phiên → máy kia bị đăng xuất). |
 | Trạng thái | ✅ (H5 chưa chạy trên 2 máy thật) |
-| Giới hạn | Duyệt thiết bị mới bằng thiết bị cũ chưa có — máy lạ chỉ nhận trạng thái `pending`. |
+| Giới hạn | Duyệt thiết bị mới bằng thiết bị cũ đã có (chữ ký Ed25519 + mã so 30 số), có test tự động; chưa chạy giữa hai điện thoại thật. |
 
 ### 2.3 Phân quyền và chống IDOR
 | | |
@@ -79,7 +79,7 @@ Trạng thái: ✅ đã có và có bằng chứng · 🟡 có một phần · �
 | Ràng buộc toàn vẹn | FK, unique, check; giới hạn 10 thành viên/3 thiết bị kiểm trong transaction. | ✅ |
 | Nhật ký kiểm toán | Bảng `AuditEvent`: đăng ký, đăng nhập, refresh reuse, thu hồi phiên/thiết bị, khóa user, push token, recall — không ghi token/mật khẩu. | ✅ |
 | Rate limit bền vững | Token bucket lưu trong Postgres → restart server không reset bộ đếm. | ✅ |
-| Quyền tối thiểu cho tài khoản DB | Gateway đang dùng chính user tạo DB (`POSTGRES_USER`), chưa tách role chỉ có quyền DML. | 🟡 nên làm (mục 6) |
+| Quyền tối thiểu cho tài khoản DB | Gateway dùng role riêng, chỉ có quyền DML; đã thử `DROP` và `CREATE` bị từ chối. | ✅ |
 | Mã hóa DB khi nằm trên đĩa, sao lưu | Volume Postgres chưa mã hóa, chưa có backup. Nội dung chat vẫn an toàn nhờ E2EE, nhưng metadata thì không. | ❌ ghi vào giới hạn |
 
 ### 2.5 Bảo mật đường truyền
@@ -88,8 +88,8 @@ Trạng thái: ✅ đã có và có bằng chứng · 🟡 có một phần · �
 | Mối đe dọa | Nghe lén Wi-Fi công cộng; giả mạo server bằng CA giả (MITM). |
 | Cơ chế | Caddy chỉ cho TLS 1.2/1.3, HSTS 1 năm, không phục vụ HTTP (`infra/Caddyfile`). App: Android Network Security Config cấm cleartext, chỉ tin CA của nhóm cho domain gateway, **pin SPKI** (chính + dự phòng) cho cả REST lẫn WebSocket (`plugins/withNetworkSecurity.js`). Socket.IO chỉ dùng websocket. |
 | Bằng chứng | `docs/plan/p2-stack-smoke.md`: TLS 1.1 bị từ chối, có HSTS, HTTP bị từ chối. Bản debug gọi Metro qua HTTP bị chính Android chặn (cleartext policy). |
-| Demo | Q8 (`curl --tlsv1.1` bị từ chối, `curl -I` thấy HSTS), Q7 = demo f (MITM) — **chưa làm**. |
-| Trạng thái | 🟡 cơ chế xong, thiếu demo f |
+| Demo | Q8 (`curl --tlsv1.1` bị từ chối, `curl -I` thấy HSTS), Q7 = demo f (MITM): app thật từ chối cả CA giả lẫn chứng chỉ do CA của nhóm ký nhưng khác khóa. |
+| Trạng thái | ✅ với REST; WSS chưa thử riêng trên app thật |
 
 ### 2.6 Kiểm tra đầu vào và giới hạn tài nguyên
 - Body tối đa 256 KiB, schema chặt (từ chối trường lạ, JSON trùng khóa), kiểm độ dài base64/UUID trước khi chạy crypto.
@@ -101,20 +101,20 @@ Trạng thái: ✅ đã có và có bằng chứng · 🟡 có một phần · �
 |---|---|
 | Mối đe dọa | Mất máy, máy bị root, `adb backup`, app khác đọc dữ liệu. |
 | Cơ chế | Khóa riêng thiết bị + refresh token trong SecureStore (mã hóa bằng khóa trong Android Keystore). Access token chỉ trong RAM. Outbox mã hóa AES-256-GCM từng bản ghi. `allowBackup=false` + loại trừ toàn bộ khỏi backup (`plugins/withAndroidHardening.js`). |
-| Demo | H7 = demo g (dump dữ liệu app trên emulator root) — **chưa làm**; `adb backup` bị từ chối. |
-| Trạng thái | 🟡 cơ chế xong, thiếu demo g và bằng chứng "hardware-backed" |
+| Demo | H7 = demo g: quét dữ liệu app bằng `run-as` (bản QA), không thấy tin hay ảnh dạng rõ. |
+| Trạng thái | 🟡 demo g đạt với `run-as`; chưa thử trên máy root, chưa có bằng chứng "hardware-backed" |
 
 ### 2.8 Bảo vệ ứng dụng trên thiết bị
 | Mục | Trạng thái |
 |---|---|
-| Khóa sinh trắc khi mở app / quay lại sau 30s, fail-closed khi hủy (S7) | ✅ (đã chạy trên emulator) |
+| Khóa sinh trắc khi mở app / quay lại sau 30s, fail-closed khi hủy (S7) | ✅ (đã chạy trên máy thật) |
 | Chặn chụp/quay màn hình, che Recent Apps (FLAG_SECURE) | ✅ (screencap ra file 0 byte) |
-| Xóa EXIF/GPS ảnh trước khi gửi, kiểm tra MIME + magic bytes | ✅ (test tự động; chưa thử trên máy) |
+| Xóa EXIF/GPS ảnh trước khi gửi, kiểm tra MIME + magic bytes | ✅ (đã thử gửi ảnh có GPS trên máy thật) |
 | Tự xóa clipboard sau 30s | ✅ |
 | R8/minify + Hermes bytecode | ✅ |
-| Ký APK bằng release key riêng | ❌ đang ký debug key |
-| Gỡ quyền thừa (`SYSTEM_ALERT_WINDOW`, `RECORD_AUDIO`) | ❌ |
-| Phát hiện root/emulator/debugger (cảnh báo + audit) | ❌ |
+| Ký APK bằng release key riêng | ✅ |
+| Gỡ quyền thừa (`SYSTEM_ALERT_WINDOW`, `RECORD_AUDIO`) | ✅ |
+| Phát hiện root/emulator/debugger (cảnh báo + audit) | ✅ |
 
 ### 2.9 Log và quản lý bí mật
 - Log server (Pino) che các trường xác thực và E2EE; không log token/mật khẩu/plaintext ở client.
@@ -126,14 +126,14 @@ Trạng thái: ✅ đã có và có bằng chứng · 🟡 có một phần · �
 
 | Cơ chế | Mối đe dọa được giải quyết | Cách làm | Demo | Trạng thái |
 |---|---|---|---|---|
-| E2EE `wc-e2ee-v1` (S1) | Server/DB bị lộ hoặc admin tò mò đọc tin | Mỗi tin một khóa CK 32 byte → AES-256-GCM; CK bọc riêng cho từng thiết bị bằng X25519 + HKDF-SHA256; ký Ed25519 (`src/security/`) | B2: mở bảng `Message` chỉ thấy ciphertext | ✅ (B2 chưa chạy trên DB demo) |
+| E2EE `wc-e2ee-v1` (S1) | Server/DB bị lộ hoặc admin tò mò đọc tin | Mỗi tin một khóa CK 32 byte → AES-256-GCM; CK bọc riêng cho từng thiết bị bằng X25519 + HKDF-SHA256; ký Ed25519 (`src/security/`) | B2: mở bảng `Message` chỉ thấy ciphertext | ✅ (đã kiểm trên DB demo) |
 | AES-256-GCM (S2) | Đọc/sửa dữ liệu khi không có khóa | Nonce 12 byte ngẫu nhiên mỗi lần, tag 16 byte, AAD gắn header + danh sách người nhận | B3 (giải thích sơ đồ) | ✅ |
 | Toàn vẹn tin nhắn (S10) | Server/kẻ trung gian sửa tin, phát lại tin cũ | Chữ ký Ed25519 trên toàn bộ envelope; server kiểm chữ ký thật + idempotency + counter; máy nhận kiểm chữ ký → GCM trước khi hiển thị | B4 = demo c (14/14), B5 = demo d (9/9) | ✅ |
-| Mã hóa tệp (WCFILE1) | File trên server bị lấy trộm | Khóa riêng mỗi tệp, kiểm hash bản mã đã ký trước khi giải mã | B7: mở `objects/*.bin` thấy dữ liệu rác | ✅ (chưa thử trên máy) |
-| Chống tráo khóa công khai | Server ác ý thay khóa để đọc lén | Safety number (so 2 bên), banner "khóa đã thay đổi" (TOFU) | B10 | 🟡 có số, chưa có QR |
-| Nhóm và kick | Người bị kick vẫn đọc tin mới | Mỗi tin bọc khóa theo roster hiện tại (rosterRevision/rosterHash ký trong envelope) | B6 | ✅ (chưa thử trên máy) |
+| Mã hóa tệp (WCFILE1) | File trên server bị lấy trộm | Khóa riêng mỗi tệp, kiểm hash bản mã đã ký trước khi giải mã | B7: mở `objects/*.bin` thấy dữ liệu rác | ✅ (ảnh đã thử trên máy; PDF chưa) |
+| Chống tráo khóa công khai | Server ác ý thay khóa để đọc lén | Safety number (so 2 bên), chặn gửi khi có thiết bị hoặc thành viên lạ cho tới khi người dùng xác nhận | B10 | ✅ (quét QR chưa thử giữa hai điện thoại) |
+| Nhóm và kick | Người bị kick vẫn đọc tin mới | Mỗi tin bọc khóa theo roster hiện tại (rosterRevision/rosterHash ký trong envelope) | B6 | ✅ (đã thử trên máy) |
 | Thu hồi / tự hủy | Tin nhạy cảm tồn tại mãi | Lệnh thu hồi ký Ed25519, ≤10 phút; server từ chối trả tin hết hạn theo đồng hồ server kể cả khi job dọn dẹp dừng | B8 | ✅ |
-| Push không lộ nội dung | Màn hình khóa / Google thấy nội dung | Payload cố định "Có tin nhắn mới", không chatId, không người gửi | Q3 | ✅ code, token đã đăng ký trên máy thật; chưa thấy thông báo hiện |
+| Push không lộ nội dung | Màn hình khóa / Google thấy nội dung | Payload cố định "Có tin nhắn mới", không chatId, không người gửi | Q3 | ✅ khi app ở nền; ColorOS coi vuốt tắt là buộc dừng nên khi đó không nhận push |
 
 ---
 
@@ -147,11 +147,11 @@ Trạng thái: ✅ đã có và có bằng chứng · 🟡 có một phần · �
 | 2 | **Server bị chiếm quyền / admin xấu** | Đọc DB, chặn hoặc xóa tin, sửa ciphertext, thử tráo khóa công khai | E2EE (không đọc được); chữ ký Ed25519 + GCM (sửa → máy nhận báo "Không xác thực được tin nhắn"); safety number (phát hiện tráo khóa) | Có thể chặn/trễ tin, thấy metadata | B4 = demo c, B10 |
 | 3 | **Access token bị lộ** | Gọi API tối đa 15 phút | Hết hạn nhanh; mỗi request kiểm phiên → thu hồi phiên là chặn ngay; vẫn không đọc được nội dung (cần khóa thiết bị) | 15 phút nếu không ai thu hồi | H5 |
 | 4 | **Refresh token bị lộ** | Lấy access token mới | Xoay vòng: lần dùng lại thứ hai (của kẻ trộm hoặc chủ) → thu hồi cả family, ngắt socket, ghi audit | Kẻ trộm dùng trước được đến lúc chủ dùng lại | H4 = demo e |
-| 5 | **Mật khẩu bị lộ** | Đăng nhập trên máy lạ | Máy lạ chỉ nhận `pending`, không có quyền chat và không có khóa giải mã tin cũ; rate limit chặn dò | Duyệt thiết bị chưa làm → hiện chỉ "chặn", chưa "duyệt" | H5 (pending) |
+| 5 | **Mật khẩu bị lộ** | Đăng nhập trên máy lạ | Máy lạ chỉ nhận `pending`, không có quyền chat và không có khóa giải mã tin cũ; rate limit chặn dò | Người dùng bị lừa tự duyệt máy lạ mà không so mã | H5 (pending) |
 | 6 | **Khóa riêng của một thiết bị bị lộ** | Giải mã tin gửi tới thiết bị đó (kể cả tin cũ, vì chưa có forward secrecy) | Không ảnh hưởng thiết bị/người khác; thu hồi thiết bị → không nhận tin mới | Không có FS/PCS → nêu giới hạn, hướng X3DH + Double Ratchet | limitations.md |
 | 7 | **Mất điện thoại (đang khóa)** | Gần như không gì | Khóa màn hình + Keystore + khóa sinh trắc của app; thu hồi thiết bị từ máy khác | — | H6 |
-| 8 | **Máy bị root / dump bộ nhớ app** | Đọc file của app | Chỉ thấy ciphertext (outbox AES-GCM, SecureStore bọc bằng Keystore), không có mật khẩu/refresh token/khóa riêng dạng rõ | Lúc app đang mở khóa, bộ nhớ JS có thể bị đọc | H7 = demo g ❌ |
-| 9 | **MITM trên Wi-Fi (CA giả)** | Chặn bắt traffic | Pin SPKI cho REST + WSS → kết nối bị từ chối; dù vượt TLS vẫn chỉ thấy ciphertext E2EE | — | Q7 = demo f ❌ |
+| 8 | **Máy bị root / dump bộ nhớ app** | Đọc file của app | Chỉ thấy ciphertext (outbox AES-GCM, SecureStore bọc bằng Keystore), không có mật khẩu/refresh token/khóa riêng dạng rõ | Lúc app đang mở khóa, bộ nhớ JS có thể bị đọc | H7 = demo g |
+| 9 | **MITM trên Wi-Fi (CA giả)** | Chặn bắt traffic | Pin SPKI cho REST + WSS → kết nối bị từ chối; dù vượt TLS vẫn chỉ thấy ciphertext E2EE | — | Q7 = demo f |
 | 10 | **Tấn công trực tiếp hệ thống** (brute force, IDOR, replay, SQLi, body lớn) | Dò mật khẩu, đọc dữ liệu người khác, phát lại tin | Rate limit bền vững; kiểm quyền server + 404; idempotency + counter + chữ ký; truy vấn tham số; body cap | Không có WAF/IDS (ngoài phạm vi) | demo a, b, d, (SQLi đề xuất) |
 
 ---
@@ -165,16 +165,18 @@ Trạng thái: ✅ đã có và có bằng chứng · 🟡 có một phần · �
 | c | Sửa 1 byte ciphertext trong DB | `node security-demo/c-tamper/run.js --self-test` | Server chặn trước khi lưu; máy nhận báo lỗi chung | ✅ 14/14 |
 | d | Replay / đổi messageId / counter | `node security-demo/d-replay/run.js --self-test` | 200 không nhân đôi; 409; chữ ký sai bị từ chối | ✅ 9/9 |
 | e | Dùng lại refresh token | `node security-demo/e-refresh-reuse/run.js --self-test` | Family bị thu hồi, socket bị ngắt | ✅ 5/5 |
-| f | MITM bằng mitmproxy/Burp | `security-demo/f-mitm-pinning` | Bản control (không pin) thấy traffic; bản release báo `Pin verification failed` cho REST + WSS | ❌ còn khung |
-| g | Dump dữ liệu app trên emulator root | `security-demo/g-at-rest` | Chỉ thấy ciphertext; `adb backup` bị từ chối | ❌ còn khung |
-| (mới) h | SQL injection | đề xuất `security-demo/h-sqli` | Payload `' OR 1=1 --` ở tìm kiếm/đăng nhập không có tác dụng (truy vấn tham số), trả kết quả rỗng/400 | ❌ đề xuất |
-| (mới) i | Dump DB "kẻ trộm lấy được backup" | đề xuất script đọc bảng `User`, `Message`, `RefreshToken` | Hash Argon2id, refresh chỉ là SHA-256, tin chỉ là ciphertext → không dùng được | ❌ đề xuất (có thể làm thủ công bằng psql) |
+| f | MITM bằng mitmproxy/Burp | `security-demo/f-mitm-pinning` | Bản control (không pin) thấy traffic; bản release báo `Pin verification failed` cho REST + WSS | ✅ REST, WSS chưa thử riêng |
+| g | Dump dữ liệu app trên emulator root | `security-demo/g-at-rest` | Chỉ thấy ciphertext; `adb backup` bị từ chối | ✅ bằng `run-as`, chưa thử trên máy root |
+| h | SQL injection | `security-demo/h-sqli` | Payload `' OR 1=1 --` ở tìm kiếm/đăng nhập không có tác dụng (truy vấn tham số), trả kết quả rỗng/400 | ✅ |
+| i | Dump DB "kẻ trộm lấy được backup" | `security-demo/i-db-dump`: đọc bảng `User`, `Message`, `RefreshToken` | Hash Argon2id, refresh chỉ là SHA-256, tin chỉ là ciphertext → không dùng được | ✅ |
 
 Mỗi demo trong báo cáo cần: **ảnh trước/sau**, **một câu "nếu không có cơ chế này thì…"**, và **một câu giới hạn**.
 
 ---
 
 ## 6. Việc cần làm trước khi nộp (ưu tiên giảm dần)
+
+Cập nhật 08/12/2026: việc 3 (trừ WSS), 4 (bằng `run-as`, không root), 5, 6, 7 đã xong; việc 10 đã có code. Còn lại: H5, QR và duyệt thiết bị cần điện thoại thứ hai; thử trước đường hotspot; việc 8 và 9 cho báo cáo.
 
 | # | Việc | Phục vụ | Ước lượng | Ai |
 |---|---|---|---|---|
@@ -201,7 +203,7 @@ Mỗi demo trong báo cáo cần: **ảnh trước/sau**, **một câu "nếu kh
 | MASVS-NETWORK | TLS 1.2/1.3, HSTS, SPKI pinning REST + WSS | 2.5, demo f |
 | MASVS-PLATFORM | FLAG_SECURE, exported=false, không cleartext | 2.8 |
 | MASVS-CODE | Kiểm tra đầu vào, phụ thuộc pin version, R8 | 2.6 |
-| MASVS-RESILIENCE | R8; root detection chưa có | 2.8 |
+| MASVS-RESILIENCE | R8; phát hiện root/emulator/debugger ở mức cảnh báo | 2.8 |
 | MASVS-PRIVACY | Push không nội dung, tìm kiếm không lộ email, xóa EXIF, tìm kiếm tin chạy trên máy | 3 |
 
 OWASP Mobile Top 10 (2024) cần nêu ít nhất: M1 Improper Credential Usage, M3 Insecure Authentication/Authorization, M5 Insecure Communication, M8 Security Misconfiguration, M9 Insecure Data Storage, M10 Insufficient Cryptography — mỗi mục chỉ ra cơ chế tương ứng ở mục 2–3.
