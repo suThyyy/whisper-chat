@@ -272,7 +272,7 @@ const Friends = () => {
             <Text
               style={[styles.presenceText, isOnline ? styles.onlineText : styles.offlineText]}
             >
-              {isOnline ? 'Online' : 'Offline'}
+              {isOnline ? 'Trực tuyến' : 'Ngoại tuyến'}
             </Text>
           </View>
         </TouchableOpacity>

@@ -4,6 +4,8 @@
  * sign-in the Lát 2 chat stack is attached with setL2SessionProvider and detached when the session ends.
  * Nothing in this file logs tokens, passwords or keys.
  */
+import * as Device from 'expo-device';
+
 import { generateDeviceKeys } from '../../security';
 import { createSecureStorage } from './secureStorage';
 import { ApiError, createHttpClient } from '../../api/messagesApi';
@@ -20,6 +22,12 @@ import {
   deviceComparisonCode,
   verifyDeviceBundleSignature,
 } from './authSigning';
+
+const localDeviceName = () => {
+  const name = Device.modelName;
+
+  return typeof name === 'string' && name.trim() ? name.trim().slice(0, 60) : undefined;
+};
 
 export const AUTH_STATUS = {
   AUTHENTICATED: 'authenticated',
@@ -447,7 +455,7 @@ export const createAuthSession = ({
 
     try {
       const challenge = await api.createChallenge('login');
-      deviceBundle = signDeviceBundle(candidate);
+      deviceBundle = signDeviceBundle({ ...candidate, displayName: localDeviceName() });
       const proof = signAuthProof({
         challenge,
         deviceId: candidate.deviceId,
@@ -510,7 +518,7 @@ export const createAuthSession = ({
 
     try {
       const challenge = await api.createChallenge('enroll');
-      const deviceBundle = signDeviceBundle(candidate);
+      const deviceBundle = signDeviceBundle({ ...candidate, displayName: localDeviceName() });
       const proof = signAuthProof({
         challenge,
         deviceId: candidate.deviceId,

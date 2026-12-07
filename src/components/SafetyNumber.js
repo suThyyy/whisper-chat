@@ -1,7 +1,7 @@
 import PropTypes from 'prop-types';
 import qrcode from 'qrcode-generator';
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState, useEffect } from 'react';
+import React, { memo, useMemo, useState, useEffect } from 'react';
 import {
   Text,
   View,
@@ -12,7 +12,10 @@ import {
   ActivityIndicator,
 } from 'react-native';
 
+import QaBanner from './QaBanner';
 import { colors } from '../config/constants';
+import { sha256Bytes } from '../security/primitives';
+import { toBase64Url, canonicalBytes } from '../security';
 
 /*
  * Safety number (60 digits) + QR code (qrcode-generator matrix of Views) + camera scanner
@@ -150,12 +153,12 @@ export const buildSafetyQrPayload = (info) => {
     return null;
   }
 
-  return JSON.stringify({
-    number: info.number,
-    type: 'whisperchat-safety-v1',
-    users,
-    v: 1,
-  });
+  // A full SHA-256 digest keeps the QR sparse enough to scan between two phones.
+  const digest = toBase64Url(
+    sha256Bytes(canonicalBytes({ domain: 'whisperchat/safety-qr/v2', number: info.number, users }))
+  );
+
+  return `whisperchat-safety:2:${digest}`;
 };
 
 export const buildQrMatrix = (payload) => {
@@ -183,46 +186,9 @@ export const buildQrMatrix = (payload) => {
 };
 
 export const compareSafetyQr = (scannedData, info) => {
-  if (typeof scannedData !== 'string' || !info || !info.number) {
-    return false;
-  }
+  const expected = buildSafetyQrPayload(info);
 
-  let parsed;
-
-  try {
-    parsed = JSON.parse(scannedData);
-  } catch (error) {
-    return false;
-  }
-
-  if (
-    !parsed ||
-    typeof parsed !== 'object' ||
-    parsed.v !== 1 ||
-    parsed.type !== 'whisperchat-safety-v1' ||
-    parsed.number !== info.number ||
-    !Array.isArray(parsed.users)
-  ) {
-    return false;
-  }
-
-  const expected = groupedFingerprints(info.devices);
-
-  if (parsed.users.length !== expected.length) {
-    return false;
-  }
-
-  return expected.every((user, index) => {
-    const candidate = parsed.users[index];
-
-    return (
-      Boolean(candidate) &&
-      candidate.userId === user.userId &&
-      Array.isArray(candidate.fingerprints) &&
-      candidate.fingerprints.length === user.fingerprints.length &&
-      user.fingerprints.every((fp, fpIndex) => candidate.fingerprints[fpIndex] === fp)
-    );
-  });
+  return expected !== null && scannedData === expected;
 };
 
 const loadExpoCamera = () => {
@@ -234,8 +200,8 @@ const loadExpoCamera = () => {
   }
 };
 
-const SafetyQrView = ({ payload }) => {
-  const matrix = buildQrMatrix(payload);
+const SafetyQrViewBase = ({ payload }) => {
+  const matrix = useMemo(() => buildQrMatrix(payload), [payload]);
 
   if (!matrix.length) {
     return null;
@@ -265,9 +231,11 @@ const SafetyQrView = ({ payload }) => {
   );
 };
 
-SafetyQrView.propTypes = {
+SafetyQrViewBase.propTypes = {
   payload: PropTypes.string.isRequired,
 };
+
+const SafetyQrView = memo(SafetyQrViewBase);
 
 export const SafetyNumberBanner = ({
   alert,
@@ -408,7 +376,7 @@ const SafetyNumber = ({
     }
   }, [visible]);
 
-  const qrPayload = buildSafetyQrPayload(info);
+  const qrPayload = useMemo(() => buildSafetyQrPayload(info), [info]);
   const isVerified = Boolean(
     !verifyError && ((info && info.verified) || scanResult === 'matched')
   );
@@ -493,6 +461,7 @@ const SafetyNumber = ({
 
   return (
     <Modal animationType="slide" onRequestClose={onClose} visible={visible}>
+      <QaBanner />
       <View style={styles.container} testID="safety-number">
         <View style={styles.header}>
           <Text style={styles.title}>Mã an toàn</Text>
@@ -597,7 +566,13 @@ const SafetyNumber = ({
 
                 <View style={styles.numberBox} testID="safety-number-digits">
                   {groupDigits(info.number).map((row) => (
-                    <Text key={row} selectable={false} style={styles.digits}>
+                    <Text
+                      key={row}
+                      adjustsFontSizeToFit
+                      numberOfLines={1}
+                      selectable={false}
+                      style={styles.digits}
+                    >
                       {row}
                     </Text>
                   ))}
@@ -732,9 +707,8 @@ const styles = StyleSheet.create({
   digits: {
     color: '#0F172A',
     fontFamily: 'monospace',
-    fontSize: 20,
-    letterSpacing: 1,
-    lineHeight: 32,
+    fontSize: 14,
+    lineHeight: 26,
     textAlign: 'center',
   },
   error: {
@@ -780,6 +754,7 @@ const styles = StyleSheet.create({
     borderColor: '#CBD5E1',
     borderRadius: 12,
     borderWidth: 1,
+    paddingHorizontal: 8,
     paddingVertical: 12,
   },
   primaryButton: {

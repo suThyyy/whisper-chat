@@ -30,6 +30,7 @@ import LockScreen from './screens/LockScreen';
 import { devicesApi } from './api/devicesApi';
 import ChatHeader from './components/ChatHeader';
 import { AUTH_STATUS } from './platform/security/authSession';
+import QaBanner, { isQaCaptureEnabled } from './components/QaBanner';
 import { configureNotifications } from './services/notificationService';
 import { BiometricLockContext, BiometricLockProvider } from './contexts/BiometricLockContext';
 import { UnreadMessagesContext, UnreadMessagesProvider } from './contexts/UnreadMessagesContext';
@@ -66,10 +67,21 @@ const TabNavigator = () => {
         headerShown: true,
       })}
     >
-      <Tab.Screen name="Chats" options={{ tabBarBadge: unreadCount > 0 ? unreadCount : null }}>
+      <Tab.Screen
+        name="Chats"
+        options={{
+          tabBarAccessibilityLabel: 'Trò chuyện',
+          tabBarBadge: unreadCount > 0 ? unreadCount : null,
+          title: 'Trò chuyện',
+        }}
+      >
         {() => <Chats />}
       </Tab.Screen>
-      <Tab.Screen name="Settings" component={Settings} />
+      <Tab.Screen
+        name="Settings"
+        component={Settings}
+        options={{ tabBarAccessibilityLabel: 'Cài đặt', title: 'Cài đặt' }}
+      />
     </Tab.Navigator>
   );
 };
@@ -95,16 +107,16 @@ const MainStack = () => (
         ),
       })}
     />
-    <Stack.Screen name="Users" component={Users} options={{ title: 'Select User' }} />
-    <Stack.Screen name="Profile" component={Profile} />
-    <Stack.Screen name="About" component={About} />
-    <Stack.Screen name="Help" component={Help} />
-    <Stack.Screen name="Account" component={Account} />
-    <Stack.Screen name="Devices" component={Devices} options={{ title: 'Devices & Sessions' }} />
-    <Stack.Screen name="Admin" component={Admin} options={{ title: 'Admin' }} />
-    <Stack.Screen name="Group" component={Group} options={{ title: 'New Group' }} />
-    <Stack.Screen name="ChatInfo" component={ChatInfo} options={{ title: 'Chat Information' }} />
-    <Stack.Screen name="Friends" component={Friends} options={{ title: 'Friends' }} />
+    <Stack.Screen name="Users" component={Users} options={{ title: 'Tìm người dùng' }} />
+    <Stack.Screen name="Profile" component={Profile} options={{ title: 'Hồ sơ' }} />
+    <Stack.Screen name="About" component={About} options={{ title: 'Giới thiệu' }} />
+    <Stack.Screen name="Help" component={Help} options={{ title: 'Trợ giúp' }} />
+    <Stack.Screen name="Account" component={Account} options={{ title: 'Tài khoản' }} />
+    <Stack.Screen name="Devices" component={Devices} options={{ title: 'Thiết bị & Phiên' }} />
+    <Stack.Screen name="Admin" component={Admin} options={{ title: 'Quản trị' }} />
+    <Stack.Screen name="Group" component={Group} options={{ title: 'Nhóm mới' }} />
+    <Stack.Screen name="ChatInfo" component={ChatInfo} options={{ title: 'Thông tin trò chuyện' }} />
+    <Stack.Screen name="Friends" component={Friends} options={{ title: 'Bạn bè' }} />
   </Stack.Navigator>
 );
 
@@ -183,6 +195,7 @@ const RootNavigator = () => {
 
   return (
     <View style={styles.root}>
+      <QaBanner />
       {integrityKinds.length > 0 && !dismissedBanner ? (
         <View
           accessibilityRole="alert"
@@ -209,8 +222,13 @@ const RootNavigator = () => {
 };
 
 /* global __DEV__ */
-const App = () => {
+const ScreenCaptureGuard = () => {
   usePreventScreenCapture();
+  return null;
+};
+
+const App = () => {
+  const qaCaptureEnabled = isQaCaptureEnabled();
 
   useEffect(() => {
     configureNotifications();
@@ -230,6 +248,7 @@ const App = () => {
 
   return (
     <MenuProvider>
+      {!qaCaptureEnabled ? <ScreenCaptureGuard /> : null}
       <AuthenticatedUserProvider>
         <BiometricLockProvider>
           <UnreadMessagesProvider>
@@ -278,5 +297,5 @@ const styles = StyleSheet.create({
   },
 });
 
-export { RootNavigator };
+export { App, RootNavigator };
 export default registerRootComponent(App);

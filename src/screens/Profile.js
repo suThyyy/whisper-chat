@@ -271,7 +271,7 @@ const Profile = ({
 
             <Cell
               title="Email"
-              subtitle={user?.email || 'No email'}
+              subtitle={user?.email || 'Chưa có email'}
               icon="mail-outline"
               iconColor="black"
               showForwardIcon={false}

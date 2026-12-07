@@ -154,6 +154,27 @@ export const createCacheStore = () => {
     },
   };
 };
+
+const PLAINTEXT_CACHE_DIRS = ['DocumentPicker', 'ImageManipulator', 'ImagePicker'];
+
+/** Delete unencrypted leftovers; `all` also drops opened files. Encrypted uploads (.enc) stay. */
+export const sweepPlaintextCache = ({ all = false, fileSystem } = {}) => {
+  try {
+    const { Directory, Paths } = fileSystem || require('expo-file-system');
+
+    new Directory(Paths.cache).list().forEach((entry) => {
+      const leftover =
+        PLAINTEXT_CACHE_DIRS.includes(entry.name) ||
+        (all && /^wc-[0-9a-f]+(\.[a-z0-9]+)?$/.test(entry.name) && !entry.name.endsWith('.enc'));
+
+      if (leftover) {
+        entry.delete();
+      }
+    });
+  } catch (error) {
+    // best effort; runs again on the next start
+  }
+};
 /* eslint-enable global-require */
 
 /**
@@ -179,6 +200,8 @@ export const prepareImageAsset = async (asset, deps = {}) => {
     throw makeError('FILE_TYPE_MISMATCH', 'Image could not be cleaned');
   }
 
+  sweepPlaintextCache();
+
   return { bytes, declaredMime: 'image/jpeg', filename: `anh-${randomHex(4)}.jpg` };
 };
 
@@ -190,8 +213,12 @@ export const prepareDocumentAsset = async (asset, deps = {}) => {
     throw makeError('FILE_EMPTY', 'No file selected');
   }
 
+  const bytes = await readBytes(asset.uri);
+
+  sweepPlaintextCache();
+
   return {
-    bytes: await readBytes(asset.uri),
+    bytes,
     declaredMime: asset.mimeType || '',
     filename: asset.name || '',
   };
@@ -678,6 +705,12 @@ const decodeText = (bytes) => {
   }
 };
 
+const toDataUri = (mime, bytes) => {
+  const base64 = toBase64Url(bytes).replace(/-/g, '+').replace(/_/g, '/');
+
+  return `data:${mime};base64,${base64}${'='.repeat((4 - (base64.length % 4)) % 4)}`;
+};
+
 /** Per-runtime cache of decrypted files: messageId -> {uri}; purged on recall/expiry/hide/clear. */
 export const createAttachmentCache = ({ store } = {}) => {
   const entries = new Map();
@@ -692,12 +725,20 @@ export const createAttachmentCache = ({ store } = {}) => {
   };
 
   const put = async (messageId, bytes, attachment) => {
-    const extension = extensionOf(attachment.filename) || 'bin';
-    const written = await getStore().write(bytes, extension);
+    const isImage = IMAGE_MIME.has(attachment.mime);
+    let written = { uri: null };
+
+    // Images and text stay in memory. Only files another app must open touch the disk.
+    if (isImage) {
+      written = { uri: toDataUri(attachment.mime, bytes) };
+    } else if (attachment.mime !== 'text/plain') {
+      written = await getStore().write(bytes, extensionOf(attachment.filename) || 'bin');
+    }
+
     const entry = {
       contentUri: written.contentUri || null,
       filename: attachment.filename,
-      isImage: IMAGE_MIME.has(attachment.mime),
+      isImage,
       mime: attachment.mime,
       text: attachment.mime === 'text/plain' ? decodeText(bytes) : null,
       uri: written.uri,
@@ -717,6 +758,10 @@ export const createAttachmentCache = ({ store } = {}) => {
     }
 
     entries.delete(messageId);
+
+    if (entry.isImage || !entry.uri) {
+      return true;
+    }
 
     try {
       await getStore().remove(entry.uri);

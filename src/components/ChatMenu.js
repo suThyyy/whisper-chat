@@ -16,8 +16,8 @@ const ChatMenu = ({ chatName, chatId }) => {
       >
         <View
           accessible
-          accessibilityHint="Opens chat actions"
-          accessibilityLabel="More chat actions"
+          accessibilityHint="Mở tùy chọn trò chuyện"
+          accessibilityLabel="Thêm tùy chọn trò chuyện"
           accessibilityRole="button"
           style={styles.menuButton}
         >
@@ -30,7 +30,7 @@ const ChatMenu = ({ chatName, chatId }) => {
           style={styles.optionRow}
         >
           <Ionicons name="information-circle-outline" size={20} color="#008069" style={styles.optionIcon} />
-          <Text style={styles.optionText}>Chat Info</Text>
+          <Text style={styles.optionText}>Thông tin trò chuyện</Text>
         </MenuOption>
       </MenuOptions>
     </Menu>
@@ -49,17 +49,18 @@ const styles = StyleSheet.create({
     marginRight: 0,
   },
   optionIcon: {
-    marginRight: 18,
+    marginRight: 12,
   },
   optionRow: {
     alignItems: 'center',
     flexDirection: 'row',
-    paddingHorizontal: 18,
+    paddingHorizontal: 14,
     paddingVertical: 12,
   },
   optionText: {
     color: '#373737',
-    fontSize: 16,
+    flexShrink: 1,
+    fontSize: 15,
     fontWeight: '500',
   },
 });
@@ -74,6 +75,9 @@ const menuOptionsStyles = {
     shadowRadius: 20,
     shadowOffset: { width: 0, height: 2 },
     elevation: 4,
+    marginRight: 12,
+    marginTop: 4,
+    maxWidth: 260,
     minWidth: 185,
   },
   optionWrapper: {
@@ -84,8 +88,8 @@ const menuOptionsStyles = {
 const menuTriggerStyles = {
   TriggerTouchableComponent: TouchableOpacity,
   triggerTouchable: {
-    accessibilityHint: 'Opens chat actions',
-    accessibilityLabel: 'More chat actions',
+    accessibilityHint: 'Mở tùy chọn trò chuyện',
+    accessibilityLabel: 'Thêm tùy chọn trò chuyện',
     accessibilityRole: 'button',
     hitSlop: { bottom: 6, left: 6, right: 6, top: 6 },
   },

@@ -178,6 +178,10 @@ const ChatMessageBubble = (props) => {
           : undefined
       }
       renderMessageText={hasAttachment && !currentMessage.text ? () => null : undefined}
+      timeTextStyle={{
+        left: { color: '#334155' },
+        right: { color: '#FFFFFF' },
+      }}
       wrapperStyle={{
         left: { backgroundColor: 'lightgrey' },
         right: { backgroundColor: colors.primary },

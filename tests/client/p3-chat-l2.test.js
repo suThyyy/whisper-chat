@@ -9,7 +9,7 @@ import { toGiftedMessage } from '../../src/services/chatTimeline';
 import ChatMessageBubble from '../../src/components/ChatMessageBubble';
 import { createL2ChatRuntime } from '../../src/realtime/l2ChatRuntime';
 import { AuthenticatedUserContext } from '../../src/contexts/AuthenticatedUserContext';
-import SafetyNumber, { SafetyNumberBanner } from '../../src/components/SafetyNumber';
+import SafetyNumber, { SafetyNumberBanner, buildSafetyQrPayload } from '../../src/components/SafetyNumber';
 import { createKeyDirectory, KEYDIR_STORAGE_PREFIX } from '../../src/services/l2KeyDirectory';
 import { UnreadMessagesContext, UnreadMessagesProvider } from '../../src/contexts/UnreadMessagesContext';
 
@@ -365,11 +365,11 @@ describe('p3-app-chat Lát 2 completion', () => {
       // 1) Mismatch QR -> red warning, onVerify NOT called!
       await act(async () => {
         cameraView.props.onBarcodeScanned({
-          data: JSON.stringify({
-            number: '99999 00000 11111 22222 33333 44444 55555 66666 77777 88888 99999 00000',
-            type: 'whisperchat-safety-v1',
-            users: [],
-            v: 1,
+          data: buildSafetyQrPayload({
+            ...info,
+            devices: info.devices.map((device, index) =>
+              index === 0 ? { ...device, fingerprint: 'AAAA 1112' } : device
+            ),
           }),
         });
       });
@@ -382,14 +382,10 @@ describe('p3-app-chat Lát 2 completion', () => {
         fireEvent.press(screen.getByTestId('safety-qr-scan-button'));
       });
 
-      const matchingPayload = JSON.stringify({
-        number: info.number,
-        type: 'whisperchat-safety-v1',
-        users: [
-          { fingerprints: ['AAAA 1111'], userId: 'u1' },
-          { fingerprints: ['BBBB 2222'], userId: 'u2' },
-        ],
-        v: 1,
+      // The peer lists the same devices in another order.
+      const matchingPayload = buildSafetyQrPayload({
+        ...info,
+        devices: [...info.devices].reverse(),
       });
 
       await act(async () => {

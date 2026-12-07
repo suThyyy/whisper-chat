@@ -20,11 +20,11 @@ export const validateLoginInput = ({ email, password }) => {
   const trimmedEmail = String(email || '').trim();
 
   if (!trimmedEmail || !password) {
-    return 'Please enter both your email and password.';
+    return 'Vui lòng nhập đầy đủ email và mật khẩu.';
   }
 
   if (!isValidEmail(trimmedEmail) || lengthOf(password) > PASSWORD_MAX_LENGTH) {
-    return 'Incorrect email or password.';
+    return 'Email hoặc mật khẩu không đúng.';
   }
 
   return null;
@@ -35,21 +35,21 @@ export const validateSignUpInput = ({ displayName, email, password }) => {
   const trimmedEmail = String(email || '').trim();
 
   if (!trimmedName || !trimmedEmail || !password) {
-    return 'Please enter your name, email, and password.';
+    return 'Vui lòng nhập tên hiển thị, email và mật khẩu.';
   }
 
   if (lengthOf(trimmedName) > DISPLAY_NAME_MAX_LENGTH) {
-    return `Name must be at most ${DISPLAY_NAME_MAX_LENGTH} characters.`;
+    return `Tên hiển thị tối đa ${DISPLAY_NAME_MAX_LENGTH} ký tự.`;
   }
 
   if (!isValidEmail(trimmedEmail)) {
-    return 'Please enter a valid email address.';
+    return 'Vui lòng nhập địa chỉ email hợp lệ.';
   }
 
   const passwordLength = lengthOf(password);
 
   if (passwordLength < PASSWORD_MIN_LENGTH || passwordLength > PASSWORD_MAX_LENGTH) {
-    return `Password must be ${PASSWORD_MIN_LENGTH} to ${PASSWORD_MAX_LENGTH} characters.`;
+    return `Mật khẩu phải từ ${PASSWORD_MIN_LENGTH} đến ${PASSWORD_MAX_LENGTH} ký tự.`;
   }
 
   return null;
@@ -66,25 +66,25 @@ export const describeAuthError = (error, action = 'login') => {
     const seconds = Number(error.retryAfterSeconds);
 
     return Number.isFinite(seconds) && seconds > 0
-      ? `Too many attempts. Try again in ${Math.ceil(seconds)} seconds.`
-      : 'Too many attempts. Try again later.';
+      ? `Thử lại quá nhiều lần. Vui lòng đợi ${Math.ceil(seconds)} giây.`
+      : 'Thử lại quá nhiều lần. Vui lòng thử lại sau.';
   }
 
   if (error && error.code === 'NETWORK_ERROR') {
-    return 'Cannot reach the server. Check your connection and try again.';
+    return 'Không thể kết nối máy chủ. Vui lòng kiểm tra mạng và thử lại.';
   }
 
   if (error && error.status >= 500) {
-    return 'The service is temporarily unavailable. Try again later.';
+    return 'Dịch vụ tạm thời gián đoạn. Vui lòng thử lại sau.';
   }
 
   if (error && CREDENTIAL_STATUSES.includes(error.status)) {
     return action === 'register'
-      ? 'Could not create the account. Check your details and try again.'
-      : 'Incorrect email or password.';
+      ? 'Không thể tạo tài khoản. Vui lòng kiểm tra lại thông tin và thử lại.'
+      : 'Email hoặc mật khẩu không đúng.';
   }
 
-  return 'Something went wrong. Please try again.';
+  return 'Đã xảy ra lỗi. Vui lòng thử lại.';
 };
 
 export const validateProfileInput = ({ displayName, about }) => {

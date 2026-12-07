@@ -14,10 +14,10 @@ const Settings = ({ navigation }) => {
   const handleInviteFriend = useCallback(async () => {
     try {
       await Share.share({
-        message: 'Check out WhisperChat, an end-to-end encrypted chat app.',
+        message: 'Khám phá WhisperChat — ứng dụng nhắn tin mã hóa đầu-cuối.',
       });
     } catch (error) {
-      Alert.alert('Unable to share', error.message);
+      Alert.alert('Không thể chia sẻ', error.message);
     }
   }, []);
 
@@ -33,8 +33,8 @@ const Settings = ({ navigation }) => {
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.card}>
           <ContactRow
-            name={user?.displayName || 'No name'}
-            subtitle={user?.email || 'No email'}
+            name={user?.displayName || 'Chưa có tên'}
+            subtitle={user?.email || 'Chưa có email'}
             style={styles.contactRow}
             onPress={handleOpenProfile}
           />
@@ -42,62 +42,62 @@ const Settings = ({ navigation }) => {
 
         <View style={styles.card}>
           <Cell
-            title="Account"
-            subtitle="Privacy, logout, and account options"
+            title="Tài khoản"
+            subtitle="Đổi mật khẩu, đăng xuất và xóa tài khoản"
             icon="key-outline"
             onPress={handleOpenAccount}
             iconColor="black"
-            accessibilityHint="Opens account actions"
+            accessibilityHint="Mở cài đặt tài khoản"
           />
 
           <Cell
-            title="Devices & Sessions"
-            subtitle="Manage active devices and sessions"
+            title="Thiết bị & Phiên"
+            subtitle="Quản lý thiết bị tin cậy và phiên đang hoạt động"
             icon="phone-portrait-outline"
             onPress={handleOpenDevices}
             iconColor="black"
-            accessibilityHint="Opens device and session management"
+            accessibilityHint="Mở quản lý thiết bị và phiên"
           />
 
           {user?.globalRole === 'admin' ? (
             <Cell
-              title="Admin"
-              subtitle="Audit logs and user administration"
+              title="Quản trị"
+              subtitle="Nhật ký kiểm tra và quản lý người dùng"
               icon="shield-checkmark-outline"
               onPress={handleOpenAdmin}
               iconColor="black"
-              accessibilityHint="Opens admin tools"
+              accessibilityHint="Mở công cụ quản trị"
             />
           ) : null}
 
           <Cell
-            title="Help"
-            subtitle="Support, troubleshooting, and project help"
+            title="Trợ giúp"
+            subtitle="Hỗ trợ, kết nối bảo mật và xử lý sự cố"
             icon="help-circle-outline"
             iconColor="black"
             onPress={handleOpenHelp}
-            accessibilityHint="Opens help and support"
+            accessibilityHint="Mở trợ giúp và hỗ trợ"
           />
 
           <Cell
-            title="About"
-            subtitle="Project details and app information"
+            title="Giới thiệu"
+            subtitle="Thông tin ứng dụng và bảo mật WhisperChat"
             icon="information-circle-outline"
             iconColor="black"
             onPress={handleOpenAbout}
-            accessibilityHint="Opens app information"
+            accessibilityHint="Mở thông tin ứng dụng"
           />
         </View>
 
         <View style={styles.card}>
           <Cell
-            title="Invite a friend"
-            subtitle="Share the app with someone you trust"
+            title="Mời bạn bè"
+            subtitle="Chia sẻ ứng dụng với người bạn tin cậy"
             icon="people-outline"
             iconColor="black"
             onPress={handleInviteFriend}
             showForwardIcon={false}
-            accessibilityHint="Opens the system share sheet"
+            accessibilityHint="Mở hộp thoại chia sẻ"
           />
         </View>
       </ScrollView>

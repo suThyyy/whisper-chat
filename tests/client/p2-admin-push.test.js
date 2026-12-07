@@ -49,8 +49,8 @@ describe('Admin visibility & reauth flow (S8)', () => {
       </AuthenticatedUserContext.Provider>
     );
 
-    expect(screen.queryByText('Admin')).toBeNull();
-    expect(screen.getByText('Devices & Sessions')).toBeTruthy();
+    expect(screen.queryByText('Quản trị')).toBeNull();
+    expect(screen.getByText('Thiết bị & Phiên')).toBeTruthy();
 
     rerender(
       <AuthenticatedUserContext.Provider
@@ -60,11 +60,11 @@ describe('Admin visibility & reauth flow (S8)', () => {
       </AuthenticatedUserContext.Provider>
     );
 
-    expect(screen.getByText('Admin')).toBeTruthy();
-    fireEvent.press(screen.getByText('Admin'));
+    expect(screen.getByText('Quản trị')).toBeTruthy();
+    fireEvent.press(screen.getByText('Quản trị'));
     expect(navigation.navigate).toHaveBeenCalledWith('Admin');
 
-    fireEvent.press(screen.getByText('Devices & Sessions'));
+    fireEvent.press(screen.getByText('Thiết bị & Phiên'));
     expect(navigation.navigate).toHaveBeenCalledWith('Devices');
   });
 
@@ -266,7 +266,7 @@ describe('Admin visibility & reauth flow (S8)', () => {
       </AuthenticatedUserProvider>
     );
 
-    await waitFor(() => expect(screen.getByText('Admin')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Quản trị')).toBeTruthy());
     expect(restoredAdminSession.getSnapshot().user.globalRole).toBe('admin');
     unmount();
 
@@ -281,7 +281,7 @@ describe('Admin visibility & reauth flow (S8)', () => {
 
     await waitFor(() => expect(restoredUserSession.getSnapshot().status).toBe('authenticated'));
     expect(restoredUserSession.getSnapshot().user.globalRole).toBe('user');
-    expect(screen.queryByText('Admin')).toBeNull();
+    expect(screen.queryByText('Quản trị')).toBeNull();
     userView.unmount();
 
     // If GET /me fails during restore, keep the session alive but fall back to 'user'.
@@ -296,7 +296,7 @@ describe('Admin visibility & reauth flow (S8)', () => {
 
     await waitFor(() => expect(fallbackSession.getSnapshot().status).toBe('authenticated'));
     expect(fallbackSession.getSnapshot().user.globalRole).toBe('user');
-    expect(screen.queryByText('Admin')).toBeNull();
+    expect(screen.queryByText('Quản trị')).toBeNull();
     fallbackView.unmount();
   });
 });

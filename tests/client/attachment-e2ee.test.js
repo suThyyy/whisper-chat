@@ -150,9 +150,8 @@ describe('encrypted attachment round trip (fake gateway)', () => {
 
     const opened = await watcher.handle.openAttachment(messageId);
     expect(opened.isImage).toBe(true);
-    expect(opened.uri).toMatch(/^file:\/\/\/cache\/wc-[0-9a-f]{32}\.png$/);
-    expect(opened.uri).not.toContain('so-do');
-    expect([...ctx.b.store.written.get(opened.uri)]).toEqual([...PNG]);
+    expect(opened.uri).toBe(`data:image/png;base64,${Buffer.from(PNG).toString('base64')}`);
+    expect(ctx.b.store.written.size).toBe(0);
 
     const downloads = ctx.gateway.state.requests.filter((r) => r.path.startsWith('/attachments/'));
     expect(downloads).toEqual([{ method: 'GET', path: `/attachments/${item.attachment.attachmentId}` }]);
@@ -304,7 +303,7 @@ describe('recall, hide, clear, expiry and search', () => {
     const messageId = await ctx.a.runtime.sendText(CHAT_ID, 'tự hủy', { ttlMs: 60000 });
     const fileId = await ctx.a.runtime.sendAttachment(
       CHAT_ID,
-      { bytes: PNG, declaredMime: 'image/png', filename: 'x.png' },
+      { bytes: Uint8Array.from(Buffer.from('%PDF-1.4 test')), declaredMime: 'application/pdf', filename: 'x.pdf' },
       { ttlMs: 60000 }
     );
     await ctx.a.runtime.flushOutbox();

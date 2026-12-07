@@ -37,6 +37,7 @@ import {
 } from '../services/chatTimeline';
 import {
   downloadAttachment,
+  sweepPlaintextCache,
   createAttachmentCache,
   createPendingUploadStore,
   uploadEncryptedAttachment,
@@ -121,6 +122,11 @@ export const createL2ChatRuntime = (deps = {}) => {
   const rosterFetchedAt = new Map();
   const rosterInFlight = new Map();
   const attachmentCache = createAttachmentCache({ store: attachmentStore });
+
+  if (!attachmentStore) {
+    sweepPlaintextCache({ all: true });
+  }
+
   const downloads = new Map();
   const unreadByChat = new Map();
   const readSeqByChat = new Map();

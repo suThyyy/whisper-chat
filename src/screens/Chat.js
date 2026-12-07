@@ -3,6 +3,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import EmojiModal from 'react-native-emoji-modal';
 import * as DocumentPicker from 'expo-document-picker';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Send, GiftedChat, InputToolbar } from 'react-native-gifted-chat';
 import React, { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import {
@@ -131,6 +132,7 @@ const RenderInputToolbar = (props, { onEmoji, onAttach, onTimer, timerLabel }) =
           />
         </View>
       )}
+      renderSend={() => null}
       containerStyle={styles.inputToolbar}
     />
     <Send
@@ -284,8 +286,16 @@ function Chat({ route }) {
   }, [chatId, chatTypeParam, peerUserIdParam, sessionReady]);
 
   const messages = useMemo(
-    () => view.items.map((item) => toGiftedMessage(item, { myUserId })),
-    [myUserId, view.items]
+    () =>
+      view.items.map((item) => {
+        const message = toGiftedMessage(item, { myUserId });
+
+        // GiftedChat re-renders a bubble only when its message object changes.
+        return message.attachment
+          ? { ...message, attachmentState: attachmentStates[item.messageId] }
+          : message;
+      }),
+    [attachmentStates, myUserId, view.items]
   );
 
   // Forget decrypted-file UI state for messages that left the timeline (recall/expiry/clear).
@@ -787,7 +797,7 @@ function Chat({ route }) {
   }
 
   return (
-    <>
+    <SafeAreaView edges={['bottom']} style={styles.screen}>
       <View style={styles.topBar}>
         <IconButton
           icon={searchOpen ? 'close-outline' : 'search-outline'}
@@ -879,7 +889,10 @@ function Chat({ route }) {
         infiniteScroll
         onLongPress={handleMessageLongPress}
         messagesContainerStyle={styles.messagesContainer}
+        placeholder="Nhập tin nhắn..."
         placeholderTextColor={colors.placeholder}
+        dateFormat="DD/MM/YYYY"
+        timeFormat="HH:mm"
         textInputProps={{ placeholderTextColor: colors.placeholder }}
         textInputStyle={styles.textInput}
         minInputToolbarHeight={56}
@@ -919,7 +932,7 @@ function Chat({ route }) {
           onEmojiSelected={(emoji) => sendText(emoji)}
         />
       )}
-    </>
+    </SafeAreaView>
   );
 }
 
@@ -938,7 +951,8 @@ const styles = StyleSheet.create({
   emojiBackgroundModal: {},
   emojiContainerModal: {
     height: 348,
-    width: 396,
+    maxWidth: 396,
+    width: '94%',
   },
   emojiModal: {},
   iconBadge: {
@@ -984,6 +998,10 @@ const styles = StyleSheet.create({
     fontSize: 15,
     marginTop: 12,
     textAlign: 'center',
+  },
+  screen: {
+    backgroundColor: '#fff',
+    flex: 1,
   },
   scrollToBottomStyle: {
     backgroundColor: colors.primary,

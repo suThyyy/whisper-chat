@@ -361,10 +361,11 @@ const ChatInfo = ({ route, reauthenticate: injectedReauth }) => {
       </View>
 
       <Cell
-        title="About"
-        subtitle="Available"
+        title="Thông tin"
+        subtitle={isGroup ? 'Nhóm mã hóa đầu-cuối' : 'Trò chuyện 1-1 mã hóa đầu-cuối'}
         icon="information-circle-outline"
         iconColor={colors.primary}
+        showForwardIcon={false}
         style={styles.cell}
       />
 

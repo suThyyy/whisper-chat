@@ -39,7 +39,7 @@ const Account = () => {
       setActiveAction('logout');
       await logout();
     } catch (error) {
-      Alert.alert('Logout failed', error?.message || 'Unable to sign out.');
+      Alert.alert('Đăng xuất thất bại', error?.message || 'Không thể đăng xuất. Vui lòng thử lại.');
     } finally {
       setActiveAction(null);
     }
@@ -128,26 +128,26 @@ const Account = () => {
 
         <View style={styles.card}>
           <Cell
-            title="Logout"
-            subtitle={activeAction === 'logout' ? 'Signing you out...' : 'Sign out of this device'}
+            title="Đăng xuất"
+            subtitle={activeAction === 'logout' ? 'Đang đăng xuất...' : 'Đăng xuất khỏi thiết bị này'}
             icon="log-out-outline"
             tintColor={colors.grey}
-            accessibilityHint="Shows a confirmation before signing out"
+            accessibilityHint="Hiển thị xác nhận trước khi đăng xuất"
             onPress={() => {
               if (activeAction) {
                 return;
               }
 
               Alert.alert(
-                'Logout?',
-                'You will need to sign in again to access your chats.',
+                'Đăng xuất?',
+                'Bạn sẽ cần đăng nhập lại để truy cập các cuộc trò chuyện.',
                 [
                   {
-                    text: 'Logout',
+                    text: 'Đăng xuất',
                     onPress: onSignOut,
                   },
                   {
-                    text: 'Cancel',
+                    text: 'Hủy',
                     style: 'cancel',
                   },
                 ],
@@ -208,11 +208,11 @@ const Account = () => {
         <Text style={styles.sectionTitle}>Xóa tài khoản</Text>
         <View style={styles.card}>
           <Cell
-            title="Delete my account"
+            title="Xóa tài khoản của tôi"
             subtitle="Xóa vĩnh viễn tài khoản, khóa thiết bị, token và outbox cục bộ"
             icon="trash-outline"
             tintColor={colors.red}
-            accessibilityHint="Opens account deletion confirmation"
+            accessibilityHint="Mở biểu mẫu xác nhận xóa tài khoản"
             onPress={() => {
               if (activeAction) {
                 return;

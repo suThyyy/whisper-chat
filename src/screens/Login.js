@@ -6,9 +6,12 @@ import {
   View,
   Image,
   Alert,
+  Platform,
   StatusBar,
+  ScrollView,
   StyleSheet,
   TouchableOpacity,
+  KeyboardAvoidingView,
 } from 'react-native';
 
 import backImage from '../assets/background.png';
@@ -35,13 +38,13 @@ export default function Login({ navigation }) {
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !password) {
-      Alert.alert('Missing details', 'Please enter both your email and password.');
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập đầy đủ email và mật khẩu.');
       return;
     }
 
     const invalid = validateLoginInput({ email: trimmedEmail, password });
     if (invalid) {
-      Alert.alert('Login failed', invalid);
+      Alert.alert('Đăng nhập thất bại', invalid);
       return;
     }
 
@@ -49,7 +52,7 @@ export default function Login({ navigation }) {
     try {
       await login({ email: trimmedEmail, password });
     } catch (error) {
-      Alert.alert('Login failed', describeAuthError(error, 'login'));
+      Alert.alert('Đăng nhập thất bại', describeAuthError(error, 'login'));
     } finally {
       setSubmitting(false);
     }
@@ -58,77 +61,87 @@ export default function Login({ navigation }) {
   return (
     <View style={styles.container}>
       <Image source={backImage} style={styles.backImage} />
-      <View style={styles.whiteSheet} />
-      <SafeAreaView style={styles.form}>
-        <Text style={styles.title}>Log In</Text>
-        {pending ? (
-          <View style={styles.notice} accessibilityRole="alert">
-            <Text style={styles.noticeTitle}>{PENDING_TITLE}</Text>
-            <Text style={styles.noticeText}>{PENDING_MESSAGE}</Text>
-            {pending.comparisonCode ? (
-              <View style={styles.codeBox}>
-                <Text style={styles.codeLabel}>Mã đối chiếu thiết bị (30 chữ số):</Text>
-                <Text style={styles.codeText} testID="pending-comparison-code">
-                  {pending.comparisonCode}
-                </Text>
-              </View>
-            ) : null}
-            <View style={styles.pendingActions}>
-              <TouchableOpacity
-                accessibilityLabel="Thử đăng nhập lại"
-                accessibilityRole="button"
-                disabled={submitting}
-                onPress={onHandleLogin}
-                style={styles.retryButton}
-              >
-                <Text style={styles.retryLabel}>Thử đăng nhập lại</Text>
-              </TouchableOpacity>
-              {typeof dismissPending === 'function' ? (
-                <TouchableOpacity
-                  accessibilityLabel="Đóng thông báo chờ duyệt"
-                  accessibilityRole="button"
-                  disabled={submitting}
-                  onPress={dismissPending}
-                  style={styles.dismissButton}
-                >
-                  <Text style={styles.dismissLabel}>Đóng</Text>
-                </TouchableOpacity>
+      <View style={styles.whiteSheet}>
+        <SafeAreaView edges={['bottom']} style={styles.form}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={styles.keyboardView}
+          >
+            <ScrollView
+              contentContainerStyle={styles.scrollContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={styles.title}>Đăng nhập</Text>
+              {pending ? (
+                <View style={styles.notice} accessibilityRole="alert">
+                  <Text style={styles.noticeTitle}>{PENDING_TITLE}</Text>
+                  <Text style={styles.noticeText}>{PENDING_MESSAGE}</Text>
+                  {pending.comparisonCode ? (
+                    <View style={styles.codeBox}>
+                      <Text style={styles.codeLabel}>Mã đối chiếu thiết bị (30 chữ số):</Text>
+                      <Text style={styles.codeText} testID="pending-comparison-code">
+                        {pending.comparisonCode}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <View style={styles.pendingActions}>
+                    <TouchableOpacity
+                      accessibilityLabel="Thử đăng nhập lại"
+                      accessibilityRole="button"
+                      disabled={submitting}
+                      onPress={onHandleLogin}
+                      style={styles.retryButton}
+                    >
+                      <Text style={styles.retryLabel}>Thử đăng nhập lại</Text>
+                    </TouchableOpacity>
+                    {typeof dismissPending === 'function' ? (
+                      <TouchableOpacity
+                        accessibilityLabel="Đóng thông báo chờ duyệt"
+                        accessibilityRole="button"
+                        disabled={submitting}
+                        onPress={dismissPending}
+                        style={styles.dismissButton}
+                      >
+                        <Text style={styles.dismissLabel}>Đóng</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                </View>
               ) : null}
-            </View>
-          </View>
-        ) : null}
-        <AppTextInput
-          style={styles.input}
-          placeholder="Enter email"
-          autoCapitalize="none"
-          keyboardType="email-address"
-          textContentType="emailAddress"
-          autoFocus
-          value={email}
-          onChangeText={setEmail}
-        />
-        <AppTextInput
-          style={styles.input}
-          placeholder="Enter password"
-          autoCapitalize="none"
-          autoCorrect={false}
-          secureTextEntry
-          textContentType="password"
-          value={password}
-          onChangeText={setPassword}
-        />
-        <TouchableOpacity style={styles.button} onPress={onHandleLogin} disabled={submitting}>
-          <Text style={styles.buttonLabel}>Log In</Text>
-        </TouchableOpacity>
-        <View style={styles.footerRow}>
-          <Text style={styles.footerText}>
-            Don&apos;t have an account? &nbsp;
-          </Text>
-          <TouchableOpacity onPress={() => navigation.navigate('SignUp')}>
-            <Text style={styles.footerLink}>Sign Up</Text>
-          </TouchableOpacity>
-        </View>
-      </SafeAreaView>
+              <AppTextInput
+                style={styles.input}
+                placeholder="Nhập email"
+                autoCapitalize="none"
+                keyboardType="email-address"
+                textContentType="emailAddress"
+                autoFocus
+                value={email}
+                onChangeText={setEmail}
+              />
+              <AppTextInput
+                style={styles.input}
+                placeholder="Nhập mật khẩu"
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                textContentType="password"
+                value={password}
+                onChangeText={setPassword}
+              />
+              <TouchableOpacity style={styles.button} onPress={onHandleLogin} disabled={submitting}>
+                <Text style={styles.buttonLabel}>Đăng nhập</Text>
+              </TouchableOpacity>
+              <View style={styles.footerRow}>
+                <Text style={styles.footerText}>Chưa có tài khoản? </Text>
+                <TouchableOpacity onPress={() => navigation.navigate('SignUp')}>
+                  <Text style={styles.footerLink}>Đăng ký</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </View>
       <StatusBar barStyle="light-content" />
     </View>
   );
@@ -208,7 +221,6 @@ const styles = StyleSheet.create({
   },
   form: {
     flex: 1,
-    justifyContent: 'center',
     marginHorizontal: spacing.xl,
   },
   input: {
@@ -218,6 +230,9 @@ const styles = StyleSheet.create({
     height: 58,
     marginBottom: spacing.sm,
     padding: 12,
+  },
+  keyboardView: {
+    flex: 1,
   },
   notice: {
     backgroundColor: '#FFF4E5',
@@ -251,6 +266,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingVertical: spacing.lg,
+  },
   title: {
     alignSelf: 'center',
     color: 'black',
@@ -261,9 +281,9 @@ const styles = StyleSheet.create({
   whiteSheet: {
     backgroundColor: '#fff',
     borderTopLeftRadius: 60,
-    bottom: 0,
-    height: '75%',
-    position: 'absolute',
+    flex: 1,
+    marginTop: 150,
+    overflow: 'hidden',
     width: '100%',
   },
 });

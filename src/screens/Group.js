@@ -153,6 +153,9 @@ const Group = () => {
     <Pressable style={styles.container} onPress={() => setSelectedIds([])}>
       <View style={styles.pageContent}>
         {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
+        {friends.length > 0 ? (
+          <Text style={styles.hint}>Chọn bạn bè để mời, rồi bấm nút mũi tên để đặt tên nhóm.</Text>
+        ) : null}
         <View style={styles.listCard}>{renderBody()}</View>
       </View>
 
@@ -238,7 +241,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
   },
   fab: {
-    bottom: layout.fabOffset,
+    bottom: layout.fabOffset + spacing.md,
     position: 'absolute',
     right: layout.fabOffset,
   },
@@ -249,6 +252,11 @@ const styles = StyleSheet.create({
     height: 56,
     justifyContent: 'center',
     width: 56,
+  },
+  hint: {
+    color: '#475569',
+    fontSize: 14,
+    marginBottom: spacing.sm,
   },
   input: {
     borderColor: '#cfcfcf',

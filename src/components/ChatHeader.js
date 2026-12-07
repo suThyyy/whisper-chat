@@ -66,8 +66,8 @@ const ChatHeader = ({ chatName, chatId, peerUserId, presenceApi }) => {
 
   return (
     <TouchableOpacity
-      accessibilityHint="Opens chat details"
-      accessibilityLabel={`${chatName}. Open chat details`}
+      accessibilityHint="Mở thông tin cuộc trò chuyện"
+      accessibilityLabel={`${chatName}. Mở thông tin cuộc trò chuyện`}
       accessibilityRole="button"
       style={styles.container}
       onPress={handleOpenChatInfo}
@@ -79,12 +79,14 @@ const ChatHeader = ({ chatName, chatId, peerUserId, presenceApi }) => {
       </View>
 
       <View style={styles.titleBlock}>
-        <Text style={styles.chatName}>{chatName}</Text>
+        <Text numberOfLines={1} style={styles.chatName}>
+          {chatName}
+        </Text>
         {targetUserId ? (
           <View style={styles.presenceRow}>
             <View style={[styles.dot, isOnline ? styles.onlineDot : styles.offlineDot]} />
             <Text style={[styles.presenceText, isOnline ? styles.onlineText : styles.offlineText]}>
-              {isOnline ? 'Online' : 'Offline'}
+              {isOnline ? 'Trực tuyến' : 'Ngoại tuyến'}
             </Text>
           </View>
         ) : null}
@@ -146,6 +148,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   titleBlock: {
+    flexShrink: 1,
     justifyContent: 'center',
   },
 });

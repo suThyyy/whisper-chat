@@ -264,7 +264,7 @@ describe('Account screen: change password & delete account', () => {
       </AuthenticatedUserProvider>
     );
 
-    fireEvent.press(screen.getByText('Delete my account'));
+    fireEvent.press(screen.getByText('Xóa tài khoản của tôi'));
     fireEvent.changeText(screen.getByPlaceholderText('Nhập lại mật khẩu để xác nhận xóa'), PASSWORD);
     fireEvent.changeText(
       screen.getByPlaceholderText('Nhập DELETE_MY_ACCOUNT để xác nhận'),
@@ -334,11 +334,11 @@ describe('Device approval (30-digit comparison code, reauth + signature, key-swa
       </AuthenticatedUserProvider>
     );
 
-    fireEvent.changeText(screen.getByPlaceholderText('Enter email'), EMAIL);
-    fireEvent.changeText(screen.getByPlaceholderText('Enter password'), PASSWORD);
+    fireEvent.changeText(screen.getByPlaceholderText('Nhập email'), EMAIL);
+    fireEvent.changeText(screen.getByPlaceholderText('Nhập mật khẩu'), PASSWORD);
 
     await act(async () => {
-      fireEvent.press(screen.getAllByText('Log In').pop());
+      fireEvent.press(screen.getAllByText('Đăng nhập').pop());
     });
 
     await waitFor(() => expect(screen.getByTestId('pending-comparison-code')).toBeTruthy());

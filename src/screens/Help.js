@@ -8,8 +8,8 @@ import { colors, layout, spacing } from '../config/constants';
 const Help = () => {
   const openSupport = () => {
     Alert.alert(
-      'Contact support',
-      'Please contact the WhisperChat maintainer and include the error message and steps needed to reproduce the problem.'
+      'Liên hệ hỗ trợ',
+      'Vui lòng liên hệ quản trị viên WhisperChat và đính kèm mô tả lỗi cùng các bước tái hiện (không gửi mật khẩu, token hay khóa riêng).'
     );
   };
 
@@ -18,38 +18,38 @@ const Help = () => {
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.section}>
           <Cell
-            title="Contact support"
-            subtitle="Open issue reporting and technical help"
+            title="Liên hệ hỗ trợ"
+            subtitle="Báo lỗi và nhận trợ giúp kỹ thuật"
             icon="help-buoy-outline"
             tintColor={colors.primary}
             onPress={openSupport}
-            accessibilityHint="Opens the support page in your browser"
+            accessibilityHint="Hiển thị hướng dẫn liên hệ hỗ trợ"
           />
           <Cell
-            title="Firebase setup"
-            subtitle="This project uses the Firebase config you provide"
-            icon="cloud-outline"
+            title="Kết nối & mã hóa đầu-cuối"
+            subtitle="Xác minh chứng chỉ HTTPS/WSS và mã an toàn E2EE"
+            icon="shield-checkmark-outline"
             tintColor={colors.teal}
             showForwardIcon={false}
-            accessibilityHint="Shows Firebase setup guidance"
+            accessibilityHint="Hiển thị thông tin về kết nối bảo mật"
             onPress={() => {
               Alert.alert(
-                'Firebase setup',
-                'This repository is a starter app. Authentication, Firestore, Storage, and project policies depend on the Firebase project configured by the person deploying it.'
+                'Kết nối & mã hóa đầu-cuối',
+                'WhisperChat kết nối trực tiếp qua HTTPS/WSS với ghim khóa công khai SPKI. Tin nhắn và tệp đính kèm chỉ được giải mã trên các thiết bị đã duyệt.'
               );
             }}
           />
           <Cell
-            title="Troubleshooting"
-            subtitle="Use the repository issues page for bugs and setup problems"
+            title="Xử lý sự cố"
+            subtitle="Kiểm tra kết nối mạng, đồng bộ và danh sách thiết bị"
             icon="construct-outline"
             tintColor={colors.pink}
             showForwardIcon={false}
-            accessibilityHint="Shows troubleshooting guidance"
+            accessibilityHint="Hiển thị hướng dẫn xử lý sự cố"
             onPress={() => {
               Alert.alert(
-                'Troubleshooting',
-                'If something breaks, collect the error details and open an issue in the repository so the behavior can be reproduced and fixed.'
+                'Xử lý sự cố',
+                'Nếu không gửi hoặc nhận được tin nhắn, hãy kiểm tra kết nối máy chủ, đối chiếu lại Mã an toàn trong cuộc trò chuyện hoặc kiểm tra trạng thái thiết bị tại mục Thiết bị & Phiên.'
               );
             }}
           />

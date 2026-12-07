@@ -85,7 +85,9 @@ describe('Users screen (friends API)', () => {
     await waitFor(() =>
       expect(mockNavigate).toHaveBeenCalledWith('Chat', {
         chatName: 'Ann Lee',
+        chatType: 'direct',
         id: ANN_CHAT_ID,
+        peerUserId: ANN_ID,
       })
     );
     expect(friendsApi.createDirectChat).toHaveBeenCalledWith({ otherUserId: ANN_ID });

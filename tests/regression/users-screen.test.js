@@ -100,7 +100,12 @@ describe('Users screen regressions (TDZ and self-chat guard)', () => {
     fireEvent.press(screen.getByLabelText('Nhắn tin với Ada'));
 
     await waitFor(() =>
-      expect(mockNavigate).toHaveBeenCalledWith('Chat', { chatName: 'Ada', id: 'chat-ada' })
+      expect(mockNavigate).toHaveBeenCalledWith('Chat', {
+        chatName: 'Ada',
+        chatType: 'direct',
+        id: 'chat-ada',
+        peerUserId: 'uid-ada',
+      })
     );
     expect(mockCreateDirectChat).toHaveBeenCalledTimes(1);
     expect(mockCreateDirectChat).toHaveBeenCalledWith({ otherUserId: 'uid-ada' });

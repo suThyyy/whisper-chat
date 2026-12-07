@@ -110,7 +110,12 @@ const Users = () => {
       runAction(user.id, async () => {
         const response = await friendsApi.createDirectChat({ otherUserId: user.id });
 
-        navigation.navigate('Chat', { chatName: user.displayName, id: response.data.id });
+        navigation.navigate('Chat', {
+          chatName: user.displayName,
+          chatType: 'direct',
+          id: response.data.id,
+          peerUserId: user.id,
+        });
       }),
     [navigation, runAction]
   );

@@ -6,19 +6,19 @@ import { layout, spacing } from '../config/constants';
 
 const sections = [
   {
-    title: 'Open-source starter',
+    title: 'WhisperChat Secure',
     body:
-      'React Native Chat is an Expo and Firebase starter project for direct and group messaging, media sharing, and real-time updates.',
+      'Ứng dụng nhắn tin mã hóa đầu-cuối (E2EE) hỗ trợ trò chuyện 1-1, nhóm, tệp đính kèm được mã hóa cục bộ và đồng bộ thời gian thực.',
   },
   {
-    title: 'Your Firebase project',
+    title: 'Bảo mật truyền tải & khóa thiết bị',
     body:
-      'Auth, Firestore, Storage, security rules, and operational policies come from the Firebase project configured by whoever deploys this app.',
+      'Mọi kết nối tới máy chủ đều dùng HTTPS/WSS kèm ghim chứng chỉ SPKI; khóa riêng của thiết bị và dữ liệu nhạy cảm được bảo vệ trong bộ nhớ an toàn trên thiết bị.',
   },
   {
-    title: 'Repository support',
+    title: 'Xác minh danh tính & kiểm soát truy cập',
     body:
-      'For source code, setup guidance, and bug reports, use the GitHub repository linked from Settings.',
+      'Hỗ trợ đối chiếu Mã an toàn 60 chữ số hoặc mã QR, duyệt thiết bị mới bằng mã 30 chữ số, khóa sinh trắc học và thu hồi phiên từ xa.',
   },
 ];
 
