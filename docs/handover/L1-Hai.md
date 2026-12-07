@@ -584,6 +584,23 @@ curl --cacert infra/public/ca.crt https://localhost:8443/v1/health
 
 ---
 
+## Đợt 3: đã làm giúp thêm (07/12/2026)
+
+Phần này mới hơn mục "CÒN LẠI" bên dưới; việc nào trùng thì tính là đã làm.
+
+| Việc | File chính |
+|---|---|
+| Sửa hồ sơ, avatar (không E2EE, người lạ nhận 404) | `server/src/users/`, `src/screens/Profile.js` |
+| Đổi mật khẩu: nhập lại mật khẩu, thu hồi mọi phiên khác | `server/src/auth/service.ts`, `src/screens/Account.js` |
+| Xóa tài khoản: rời nhóm, thu hồi thiết bị, vô danh hóa; chủ nhóm phải chuyển quyền trước | `server/src/auth/prisma-store.ts` |
+| Duyệt thiết bị mới: so mã 30 số, máy cũ ký Ed25519 lên khóa của máy mới, tối đa 3 thiết bị | `server/src/devices/`, `src/screens/Devices.js`, `src/platform/security/authSigning.js` |
+| Cảnh báo root/emulator, ghi audit, không chặn app | `src/platform/integrity/` |
+| Demo g | `security-demo/g-at-rest/`, `docs/plan/p4-device-report.md` |
+
+**Vì sao mã đối chiếu dài 30 số?** Mã 12 số chỉ khoảng 40 bit. Server ác ý có thể dò ra khóa giả trùng mã rồi tráo vào. 30 số khoảng 100 bit, dò không khả thi. Máy mới tính mã từ khóa của chính nó, không dùng dữ liệu server.
+
+**Còn lại:** tự chạy demo a, e, g; thử duyệt thiết bị bằng hai điện thoại.
+
 ## 6. CÒN LẠI — Hải phải làm
 
 > **Các mục đã xong ở Đợt 2 (đã gạch khỏi danh sách còn lại):**

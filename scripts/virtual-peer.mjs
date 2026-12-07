@@ -484,6 +484,7 @@ async function readAndDecryptMessages({ caFetch, baseUrl, state, chatId, verifyA
           messageId: decrypted.header.messageId,
         });
         entry.attachment.decryptedBytes = plainBytes.length;
+        entry.attachment.hasExif = Buffer.from(plainBytes).includes('Exif');
       }
     }
     results.push(entry);

@@ -383,6 +383,16 @@ const ChatInfo = ({ route, reauthenticate: injectedReauth }) => {
         />
       )}
 
+      {isGroup && (myRole === 'owner' || myRole === 'admin') && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          onPress={() => navigation.navigate('Group', { chatName, inviteChatId: chatId })}
+          style={styles.leaveButton}
+        >
+          <Text style={styles.actionLabel}>Mời thêm bạn bè</Text>
+        </TouchableOpacity>
+      )}
+
       {canLeave && (
         <TouchableOpacity
           accessibilityRole="button"
@@ -575,6 +585,7 @@ const styles = StyleSheet.create({
   memberInfo: {
     flex: 1,
     marginLeft: spacing.sm,
+    minWidth: '75%',
   },
   memberName: {
     color: '#333',
@@ -591,6 +602,7 @@ const styles = StyleSheet.create({
     borderBottomColor: '#eee',
     borderBottomWidth: 1,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
   },
